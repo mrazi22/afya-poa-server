@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there Go code yet?
+        id: go
+        run: |
+          if [ -f go.mod ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No go.mod yet, so there is nothing to build."
+          fi
+
+      - uses: actions/setup-go@v5
+        if: steps.go.outputs.present == 'true'
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        if: steps.go.outputs.present == 'true'
+        run: go build ./...
+
+      - name: Vet
+        if: steps.go.outputs.present == 'true'
+        run: go vet ./...
+
+      - name: Test
+        if: steps.go.outputs.present == 'true'
+        run: go test ./...
