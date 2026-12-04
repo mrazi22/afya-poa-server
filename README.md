@@ -2,7 +2,7 @@
 
 The Go server for Afya Poa, a multi-clinic telehealth platform for Kenya.
 
-**Status:** skeleton only. No Go code yet.
+**Status:** skeleton. `cmd/api` serves `GET /healthz` and nothing else yet. Run it with `go run ./cmd/api` (set `ADDR` to change the default `:8080`).
 
 ## Shape
 
