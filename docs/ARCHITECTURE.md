@@ -16,6 +16,7 @@ internal/
   arch/         the rules below, as tests
 tools/newmodule  creates a module skeleton
 openapi/modules  one API spec file per module
+deploy/          compose files and, later, the nginx, Keycloak and Garage config and backup scripts
 docs/adr         one short record per technical choice
 docs/runbooks    one per alert
 ```
@@ -36,7 +37,17 @@ docs/runbooks    one per alert
 go run ./tools/newmodule <name> "<purpose>" [extra/folder ...]
 ```
 
-Then write `api.go` and `events.go`, add its migrations under `adapters/postgres/migrations`, its spec under `openapi/modules`, its audit actions to the catalogue and its runbook.
+Then write `api.go` and `events.go`, add its migrations (see Migrations below), its spec under `openapi/modules`, its audit actions to the catalogue and its runbook.
+
+## Migrations
+
+Each module owns one Postgres schema, named like the module, and its own migrations: plain `.sql` files (goose format, `-- +goose Up`) under `internal/<module>/internal/adapters/postgres/migrations`, named `0001_...sql`, `0002_...sql`. They only go forward.
+
+To register them: the module's public package embeds that folder and exposes it as `Migrations() fs.FS`, and `internal/wiring/migrations.go` adds one line for it, in dependency order (tenancy, audit, identity, then the rest). `task migrate` (`cmd/migrate`) creates each schema if needed and applies what is pending. A module's version table lives inside its schema (`<module>.goose_version`), so dropping the schema removes the module completely. See [ADR 0002](adr/0002-migrations.md).
+
+## Running locally
+
+Docker Desktop must be running. `task up` starts Postgres (host port 5433) and RabbitMQ (5672, management page on 15672) from `deploy/compose.dev.yml`; `task migrate` applies the migrations; `task test:db` runs the tests that need a real Postgres; `task down` stops the stack and `task reset` also deletes its data. The user created by the compose file owns the tables and bypasses row-level security, so the application must not connect as that user; Tenancy S0 adds the restricted application role.
 
 ## Removing a module
 

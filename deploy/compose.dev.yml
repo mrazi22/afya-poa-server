@@ -1,0 +1,48 @@
+# Local development stack: Postgres and RabbitMQ only. Start it with `task up`.
+#
+# Everything is bound to 127.0.0.1 and the passwords are throwaway development values.
+# Production secrets come from Infisical, never from this file.
+#
+# More services (Keycloak, Garage, Infisical, ClamAV) are added in the phase that needs them,
+# so a small machine is not carrying them early.
+name: afya-poa
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: afya
+      POSTGRES_PASSWORD: afya_dev
+      POSTGRES_DB: afya
+    ports:
+      # 5433 on the host because a Postgres from another project may already hold 5432.
+      - "127.0.0.1:${AFYA_PG_PORT:-5433}:5432"
+    volumes:
+      # Postgres 18 images keep the data in a versioned folder under /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U afya -d afya"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: afya
+      RABBITMQ_DEFAULT_PASS: afya_dev
+    ports:
+      - "127.0.0.1:${AFYA_AMQP_PORT:-5672}:5672"
+      # Management page: http://127.0.0.1:15672 (user afya, password afya_dev).
+      - "127.0.0.1:${AFYA_RABBIT_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+volumes:
+  pgdata:
+  rabbitmq:
