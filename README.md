@@ -2,7 +2,7 @@
 
 The Go server for Afya Poa, a multi-clinic telehealth platform for Kenya.
 
-**Status:** skeleton, a local stack, the Phase 0 shared libraries (money, ids, clock, transaction helper, durable timers, outbox and relay, inbox, RabbitMQ publisher and consumer) and Tenancy S0, the machinery that keeps clinics apart (database roles, the tenant context, forced row-level security with a build-time check and a generated leak test). The folder structure, the module skeletons, the architecture tests, a Postgres and RabbitMQ compose file and the migration runner are in place; there is no business code yet. `cmd/api` serves `GET /healthz` only, and the tenancy module's one migration creates roles and functions, no tables. `cmd/worker` and `cmd/console` exist as stubs that exit with "not implemented yet".
+**Status:** skeleton, a local stack, the Phase 0 shared libraries (money, ids, clock, transaction helper, durable timers, outbox and relay, inbox, RabbitMQ publisher and consumer) and Tenancy S0, the machinery that keeps clinics apart (database roles, the tenant context, forced row-level security with a build-time check and a generated leak test), and Audit S0, the append-only trail every module records into (`Record` and `RecordDenied`, the catalogue of actions, a monthly-partitioned table with a hash on every row). The folder structure, the module skeletons, the architecture tests, a Postgres and RabbitMQ compose file and the migration runner are in place; there is no business code yet. `cmd/api` serves `GET /healthz` only, and the only tables so far are the audit trail's; the tenancy module's migration creates roles and functions. `cmd/worker` and `cmd/console` exist as stubs that exit with "not implemented yet".
 
 ## Where things are
 

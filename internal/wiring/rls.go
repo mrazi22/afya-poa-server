@@ -14,7 +14,7 @@ func RLSPolicy() rls.Policy {
 	for _, m := range Migrations() {
 		schemas = append(schemas, m.Module)
 	}
-	return rls.Policy{Schemas: schemas, Exempt: rlsExempt, Global: rlsGlobal}
+	return rls.Policy{Schemas: schemas, Exempt: rlsExempt, Global: rlsGlobal, AppendOnly: rlsAppendOnly}
 }
 
 // rlsExempt lists clinic-keyed tables that skip row-level security because workers (the outbox
@@ -28,3 +28,10 @@ var rlsExempt = []rls.Entry{}
 // rlsGlobal lists tables that hold no clinic's rows: the data belongs to the platform. For example
 // tenancy.plan and tenancy.platform_setting.
 var rlsGlobal = []rls.Entry{}
+
+// rlsAppendOnly lists tables whose rows nobody rewrites once they are written. The API role may
+// not UPDATE or DELETE them, at table or column level. These tables are still clinic tables and
+// follow every rule above; the list only adds the rule about rewriting.
+var rlsAppendOnly = []rls.Entry{
+	{Table: "audit.entry", Reason: "the audit trail: rows are added, never changed or removed (the retention job drops whole months)"},
+}
