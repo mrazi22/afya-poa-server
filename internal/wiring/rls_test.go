@@ -155,6 +155,86 @@ func TestRLSCheckCatchesWhatItIsMeantTo(t *testing.T) {
 			want:   []string{"gone:stale-entry"},
 		},
 		{
+			name: "a partitioned clinic table whose partitions nobody can reach",
+			setup: []string{
+				partitioned(q("parted")),
+				`SELECT tenancy.enable_clinic_rls('` + q("parted") + `')`,
+				`GRANT SELECT, INSERT ON ` + q("parted") + ` TO app_role`,
+			},
+		},
+		{
+			name: "app_role holding a right on a partition, which skips the parent's policy",
+			setup: []string{
+				partitioned(q("parted")),
+				`SELECT tenancy.enable_clinic_rls('` + q("parted") + `')`,
+				`GRANT SELECT ON ` + q("parted") + ` TO app_role`,
+				`GRANT SELECT (note) ON ` + q("parted_2026") + ` TO app_role`,
+			},
+			want: []string{"parted_2026:partition-access"},
+		},
+		{
+			name: "console_role holding a right on a partition",
+			setup: []string{
+				partitioned(q("parted")),
+				`SELECT tenancy.enable_clinic_rls('` + q("parted") + `')`,
+				`GRANT SELECT ON ` + q("parted_2026") + ` TO console_role`,
+			},
+			want: []string{"parted_2026:partition-access"},
+		},
+		{
+			name: "an append-only table that app_role can only read and insert into",
+			setup: []string{
+				`CREATE TABLE ` + q("trail") + cols,
+				`SELECT tenancy.enable_clinic_rls('` + q("trail") + `')`,
+				`GRANT SELECT, INSERT ON ` + q("trail") + ` TO app_role`,
+			},
+			policy: func() rls.Policy { return appendOnly(schema, "trail") },
+		},
+		{
+			name: "an append-only table that app_role may UPDATE",
+			setup: []string{
+				`CREATE TABLE ` + q("trail") + cols,
+				`SELECT tenancy.enable_clinic_rls('` + q("trail") + `')`,
+				`GRANT SELECT, INSERT, UPDATE ON ` + q("trail") + ` TO app_role`,
+			},
+			policy: func() rls.Policy { return appendOnly(schema, "trail") },
+			want:   []string{"trail:append-only-violated"},
+		},
+		{
+			name: "an append-only table that app_role may UPDATE in one column",
+			setup: []string{
+				`CREATE TABLE ` + q("trail") + cols,
+				`SELECT tenancy.enable_clinic_rls('` + q("trail") + `')`,
+				`GRANT SELECT, INSERT ON ` + q("trail") + ` TO app_role`,
+				`GRANT UPDATE (note) ON ` + q("trail") + ` TO app_role`,
+			},
+			policy: func() rls.Policy { return appendOnly(schema, "trail") },
+			want:   []string{"trail:append-only-violated"},
+		},
+		{
+			name: "an append-only table that app_role may DELETE from",
+			setup: []string{
+				`CREATE TABLE ` + q("trail") + cols,
+				`SELECT tenancy.enable_clinic_rls('` + q("trail") + `')`,
+				`GRANT SELECT, INSERT, DELETE ON ` + q("trail") + ` TO app_role`,
+			},
+			policy: func() rls.Policy { return appendOnly(schema, "trail") },
+			want:   []string{"trail:append-only-violated"},
+		},
+		{
+			name: "a table that app_role may rewrite is fine when it is not on the append-only list",
+			setup: []string{
+				`CREATE TABLE ` + q("trail") + cols,
+				`SELECT tenancy.enable_clinic_rls('` + q("trail") + `')`,
+				`GRANT SELECT, INSERT, UPDATE, DELETE ON ` + q("trail") + ` TO app_role`,
+			},
+		},
+		{
+			name:   "an append-only entry whose table no longer exists",
+			policy: func() rls.Policy { return appendOnly(schema, "gone") },
+			want:   []string{"gone:stale-entry"},
+		},
+		{
 			name:  "a table on both lists",
 			setup: []string{`CREATE TABLE ` + q("both") + ` (id uuid PRIMARY KEY)`},
 			policy: func() rls.Policy {
@@ -184,6 +264,20 @@ func TestRLSCheckCatchesWhatItIsMeantTo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// partitioned returns the statements that create table (a name already quoted with its schema) as a
+// table partitioned by month, with one partition called <table>_2026, the way the audit trail is.
+func partitioned(table string) string {
+	return `CREATE TABLE ` + table + ` (id bigint NOT NULL, clinic_id uuid NOT NULL, at timestamptz NOT NULL, note text)
+	          PARTITION BY RANGE (at);
+	        CREATE TABLE ` + table + `_2026 PARTITION OF ` + table + `
+	          FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')`
+}
+
+// appendOnly is a policy for schema that lists table as append-only.
+func appendOnly(schema, table string) rls.Policy {
+	return rls.Policy{Schemas: []string{schema}, AppendOnly: []rls.Entry{{Table: schema + "." + table, Reason: "audit trail"}}}
 }
 
 func TestEnableClinicRLSRefusesATableWithoutAClinicID(t *testing.T) {

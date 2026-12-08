@@ -15,7 +15,15 @@
 //   - A global table is on a reviewed list of tables that hold no clinic's rows at all (the plans,
 //     the platform settings). Putting a table here is a statement that it has no clinic's data.
 //
-// The lists live in internal/wiring, so a change to either shows in review.
+// Two more rules sit on top of these:
+//
+//   - A partition of a table (the monthly pieces of the audit trail) is not classified on its own:
+//     its parent is. But the API role and the console role may hold no privilege on a partition,
+//     because row-level security on the parent does not apply to a query that names the partition.
+//   - An append-only table is on a reviewed list of tables nobody may rewrite (the audit trail).
+//     The API role may not UPDATE or DELETE it, at table or column level.
+//
+// The lists live in internal/wiring, so a change to any of them shows in review.
 package rls
 
 import (
@@ -41,6 +49,9 @@ type Policy struct {
 	Exempt []Entry
 	// Global are tables with no clinic's rows in them.
 	Global []Entry
+	// AppendOnly are tables whose rows nobody rewrites after the insert (the audit trail). The
+	// API role may not UPDATE or DELETE them. They still follow the rules of their kind above.
+	AppendOnly []Entry
 }
 
 // Violation is one broken rule on one table.
@@ -61,6 +72,8 @@ const (
 	RuleBadPolicy       = "bad-policy"
 	RuleConsoleAccess   = "console-access"
 	RuleAppTruncate     = "app-truncate"
+	RulePartitionAccess = "partition-access"
+	RuleAppendOnly      = "append-only-violated"
 	RuleStaleEntry      = "stale-entry"
 	RuleExemptAndGlobal = "listed-twice"
 )
@@ -81,6 +94,8 @@ type tableFacts struct {
 	hasClinicID                bool
 	enabled, forced            bool
 	appTruncate, consoleAccess bool
+	isPartition                bool
+	appAccess, appRewrite      bool // app_role holds any privilege / UPDATE or DELETE (table or column)
 }
 
 func (f tableFacts) ref() string { return f.schema + "." + f.name }
@@ -100,7 +115,7 @@ func ClinicTables(ctx context.Context, q db.DBTX, p Policy) ([]string, error) {
 	exempt := refs(p.Exempt)
 	var out []string
 	for _, f := range facts {
-		if f.hasClinicID && !slices.Contains(exempt, f.ref()) {
+		if f.hasClinicID && !f.isPartition && !slices.Contains(exempt, f.ref()) {
 			out = append(out, f.ref())
 		}
 	}
@@ -124,7 +139,7 @@ func Check(ctx context.Context, q db.DBTX, p Policy) (Report, error) {
 		r.Violations = append(r.Violations, Violation{Table: table, Rule: rule, Detail: fmt.Sprintf(format, args...)})
 	}
 
-	exempt, global := refs(p.Exempt), refs(p.Global)
+	exempt, global, appendOnly := refs(p.Exempt), refs(p.Global), refs(p.AppendOnly)
 	for _, ref := range exempt {
 		if slices.Contains(global, ref) {
 			add(ref, RuleExemptAndGlobal, "it is on both the exempt list and the global list")
@@ -134,11 +149,22 @@ func Check(ctx context.Context, q db.DBTX, p Policy) (Report, error) {
 	seen := map[string]bool{}
 	for _, f := range facts {
 		ref := f.ref()
+		if f.isPartition {
+			// The parent's policy does not apply to a query that names the partition, so neither
+			// application role may touch one. The parent carries the classification.
+			if f.appAccess || f.consoleAccess {
+				add(ref, RulePartitionAccess, "a role has a privilege on a partition, which would bypass the row-level security of its parent; grant on the parent only")
+			}
+			continue
+		}
 		seen[ref] = true
 		r.Checked++
 
 		if f.appTruncate {
 			add(ref, RuleAppTruncate, "app_role may TRUNCATE it, and TRUNCATE ignores row-level security")
+		}
+		if f.appRewrite && slices.Contains(appendOnly, ref) {
+			add(ref, RuleAppendOnly, "app_role may UPDATE or DELETE rows of an append-only table")
 		}
 		if slices.Contains(exempt, ref) || slices.Contains(global, ref) {
 			continue
@@ -174,7 +200,7 @@ func Check(ctx context.Context, q db.DBTX, p Policy) (Report, error) {
 		}
 	}
 
-	for _, e := range append(slices.Clone(p.Exempt), p.Global...) {
+	for _, e := range slices.Concat(p.Exempt, p.Global, p.AppendOnly) {
 		if !seen[e.Table] {
 			add(e.Table, RuleStaleEntry, "it is on a reviewed list but there is no such table in the checked schemas")
 		}
@@ -229,7 +255,12 @@ func readTables(ctx context.Context, q db.DBTX, schemas []string) ([]tableFacts,
 		       c.relrowsecurity, c.relforcerowsecurity,
 		       has_table_privilege('app_role', c.oid, 'TRUNCATE'),
 		       has_any_column_privilege('console_role', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
-		         OR has_table_privilege('console_role', c.oid, 'DELETE,TRUNCATE,TRIGGER')
+		         OR has_table_privilege('console_role', c.oid, 'DELETE,TRUNCATE,TRIGGER'),
+		       c.relispartition,
+		       has_any_column_privilege('app_role', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+		         OR has_table_privilege('app_role', c.oid, 'DELETE,TRUNCATE,TRIGGER'),
+		       has_any_column_privilege('app_role', c.oid, 'UPDATE')
+		         OR has_table_privilege('app_role', c.oid, 'DELETE')
 		  FROM pg_class c
 		  JOIN pg_namespace n ON n.oid = c.relnamespace
 		 WHERE c.relkind IN ('r', 'p')
@@ -243,7 +274,8 @@ func readTables(ctx context.Context, q db.DBTX, schemas []string) ([]tableFacts,
 	var out []tableFacts
 	for rows.Next() {
 		var f tableFacts
-		if err := rows.Scan(&f.schema, &f.name, &f.hasClinicID, &f.enabled, &f.forced, &f.appTruncate, &f.consoleAccess); err != nil {
+		if err := rows.Scan(&f.schema, &f.name, &f.hasClinicID, &f.enabled, &f.forced, &f.appTruncate, &f.consoleAccess,
+			&f.isPartition, &f.appAccess, &f.appRewrite); err != nil {
 			return nil, fmt.Errorf("rls: read tables: %w", err)
 		}
 		out = append(out, f)
