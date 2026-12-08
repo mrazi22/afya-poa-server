@@ -27,6 +27,16 @@ type MigrationSource struct {
 // moduleName is the only shape allowed for a module name: it ends up quoted in SQL.
 var moduleName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// Ident checks that name is a legal schema name (lowercase letters, digits and underscores, starting
+// with a letter) and returns it double-quoted, ready to put in SQL. The shared libraries that
+// create tables in a module's schema use it, so a schema name can never inject SQL.
+func Ident(name string) (string, error) {
+	if !moduleName.MatchString(name) {
+		return "", fmt.Errorf("%q is not a valid schema name (lowercase letters, digits and underscores)", name)
+	}
+	return `"` + name + `"`, nil
+}
+
 // Migrate applies every pending migration of every source, in the order the sources are given
 // (the caller lists tenancy first, then whatever depends on it). Each module's schema is created
 // if it is missing, and each module keeps its own version table, <module>.goose_version.

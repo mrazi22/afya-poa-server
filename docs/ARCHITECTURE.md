@@ -39,6 +39,22 @@ go run ./tools/newmodule <name> "<purpose>" [extra/folder ...]
 
 Then write `api.go` and `events.go`, add its migrations (see Migrations below), its spec under `openapi/modules`, its audit actions to the catalogue and its runbook.
 
+## Shared libraries a module uses
+
+Each lives in `internal/platform`, imports no module, and has its own tests. A module that needs a table from one of them pastes the library's `DDL(schema)` output into its migration.
+
+| Need | Library | In short |
+|---|---|---|
+| Amounts | `money` | Integer cents plus a currency, no floats. `ParseKES` reads decimal text exactly, `WholeShillings` is the M-Pesa rule, `Sub` never goes negative. |
+| Ids | `ids` | UUID version 7: time-ordered, so new rows land at the end of an index. |
+| Time | `clock` | Take a `clock.Clock`, never call `time.Now`. Tests move a `clock.Fake`. |
+| A transaction | `db.InTx` | Commit if the function returns nil, roll back on an error or a panic. A use case is one call. |
+| A clock that survives restarts | `timers` | One `<schema>.timer` table. `Set` and `Cancel` run in the use case's transaction. A `Runner` fires due timers with a row lock, in a savepoint, so a failing handler is undone and retried with backoff, then parked. |
+| Telling other modules | `outbox` | `Writer.Add` in the use case's transaction. A `Relay` (a worker role) publishes through a `Publisher`. Events carry ids and times only. At least once. |
+| Hearing other modules | `inbox`, `rabbit` | `rabbit.Start` runs a handler over the events you subscribe to. Wrap the work in `inbox.Handle` so a duplicate is applied once. A failing event is retried, then lands in the dead-letter queue. |
+
+How an event travels: use case transaction writes the change and `outbox.Add` together, the relay publishes it to the `afya.events` topic exchange (routing key = event type) and records it, each subscribed module's queue receives it, and its handler applies it inside `inbox.Handle`. See [ADR 0003](adr/0003-events-and-timers.md).
+
 ## Migrations
 
 Each module owns one Postgres schema, named like the module, and its own migrations: plain `.sql` files (goose format, `-- +goose Up`) under `internal/<module>/internal/adapters/postgres/migrations`, named `0001_...sql`, `0002_...sql`. They only go forward.
@@ -47,7 +63,7 @@ To register them: the module's public package embeds that folder and exposes it 
 
 ## Running locally
 
-Docker Desktop must be running. `task up` starts Postgres (host port 5433) and RabbitMQ (5672, management page on 15672) from `deploy/compose.dev.yml`; `task migrate` applies the migrations; `task test:db` runs the tests that need a real Postgres; `task down` stops the stack and `task reset` also deletes its data. The user created by the compose file owns the tables and bypasses row-level security, so the application must not connect as that user; Tenancy S0 adds the restricted application role.
+Docker Desktop must be running. `task up` starts Postgres (host port 5433) and RabbitMQ (5672, management page on 15672) from `deploy/compose.dev.yml`; `task migrate` applies the migrations; `task test:integration` runs every test, including those that need the real Postgres and RabbitMQ (without the stack they skip themselves, so plain `go test ./...` still works); `task down` stops the stack and `task reset` also deletes its data. The user created by the compose file owns the tables and bypasses row-level security, so the application must not connect as that user; Tenancy S0 adds the restricted application role.
 
 ## Removing a module
 

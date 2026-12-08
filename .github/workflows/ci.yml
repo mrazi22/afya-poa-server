@@ -28,8 +28,22 @@ jobs:
           --health-timeout 3s
           --health-retries 10
 
+      rabbitmq:
+        image: rabbitmq:4
+        env:
+          RABBITMQ_DEFAULT_USER: afya
+          RABBITMQ_DEFAULT_PASS: afya_ci
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 10
+
     env:
       TEST_DATABASE_URL: postgres://afya:afya_ci@127.0.0.1:5432/afya?sslmode=disable
+      TEST_AMQP_URL: amqp://afya:afya_ci@127.0.0.1:5672/
 
     steps:
       - uses: actions/checkout@v4
