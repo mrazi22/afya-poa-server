@@ -42,6 +42,7 @@ jobs:
           --health-retries 10
 
     env:
+      DATABASE_URL: postgres://afya:afya_ci@127.0.0.1:5432/afya?sslmode=disable
       TEST_DATABASE_URL: postgres://afya:afya_ci@127.0.0.1:5432/afya?sslmode=disable
       TEST_AMQP_URL: amqp://afya:afya_ci@127.0.0.1:5672/
 
@@ -74,6 +75,16 @@ jobs:
       - name: Vet
         if: steps.go.outputs.present == 'true'
         run: go vet ./...
+
+      # The build-time check that keeps clinics apart: migrate a fresh database, then fail if any
+      # table lacks forced row-level security or a place on the reviewed lists.
+      - name: Migrate a fresh database
+        if: steps.go.outputs.present == 'true'
+        run: go run ./cmd/migrate
+
+      - name: Row-level security check
+        if: steps.go.outputs.present == 'true'
+        run: go run ./tools/rlslint
 
       - name: Test
         if: steps.go.outputs.present == 'true'

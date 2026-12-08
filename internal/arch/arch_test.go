@@ -155,6 +155,51 @@ func TestPlatformImportsNoModuleAndNotWiring(t *testing.T) {
 	}
 }
 
+// TestOnlyTheTenantPackageSetsTheClinic keeps the one way of telling Postgres which clinic a
+// transaction belongs to in one place. A second place that called set_config could set the clinic
+// for the whole session (false instead of true), which a pooled connection would carry into the
+// next request. Test files and the test harness are exempt: they act as the application on purpose.
+func TestOnlyTheTenantPackageSetsTheClinic(t *testing.T) {
+	allowed := []string{
+		filepath.FromSlash("../platform/tenant"),
+		filepath.FromSlash("../platform/testkit"),
+	}
+	err := filepath.WalkDir("../..", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		abs, _ := filepath.Abs(p)
+		for _, a := range allowed {
+			dir, _ := filepath.Abs(a)
+			if strings.HasPrefix(abs, dir+string(filepath.Separator)) {
+				return nil
+			}
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		for _, banned := range []string{"app.clinic_id", "set_config("} {
+			if strings.Contains(string(src), banned) {
+				t.Errorf("%s mentions %q: only internal/platform/tenant may set the clinic of a transaction (use tenant.InTx)", filepath.ToSlash(p), banned)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // forbidden lists, for each layer, the layers of the same module it must not import.
 var forbidden = map[string][]string{
 	"ports":    {"app", "adapters", "http", "jobs", "inbox"},
