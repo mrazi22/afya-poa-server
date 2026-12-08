@@ -73,10 +73,11 @@ tasks:
     cmds:
       - DATABASE_URL="${DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" go run ./cmd/migrate
 
-  test:db:
-    desc: Run the tests that need a real Postgres (start it first with `task up`)
+  test:integration:
+    aliases: [test:db]
+    desc: Run every test, including those that need the real Postgres and RabbitMQ (start them first with `task up`)
     cmds:
-      - TEST_DATABASE_URL="${TEST_DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" go test -count=1 ./internal/platform/db/...
+      - TEST_DATABASE_URL="${TEST_DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" TEST_AMQP_URL="${TEST_AMQP_URL:-amqp://afya:afya_dev@127.0.0.1:5672/}" go test -count=1 ./...
 
   module:new:
     desc: 'Create a module: task module:new -- <name> "<purpose>" [extra/folder ...]'
