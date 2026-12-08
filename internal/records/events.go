@@ -1,0 +1,4 @@
+package records
+
+// This file holds the events the records module publishes. They are public so that other modules
+// can subscribe to them. Every event carries a unique id.

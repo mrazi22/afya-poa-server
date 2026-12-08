@@ -29,6 +29,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Format
+        if: steps.go.outputs.present == 'true'
+        run: test -z "$(gofmt -l .)"
+
       - name: Build
         if: steps.go.outputs.present == 'true'
         run: go build ./...
