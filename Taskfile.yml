@@ -41,6 +41,43 @@ tasks:
     cmds:
       - go run ./cmd/api
 
+  up:
+    desc: Start local Postgres and RabbitMQ and wait until both are healthy (needs Docker Desktop running)
+    cmds:
+      - docker compose -f deploy/compose.dev.yml up -d --wait
+
+  down:
+    desc: Stop the local stack; the data is kept
+    cmds:
+      - docker compose -f deploy/compose.dev.yml down
+
+  reset:
+    desc: Stop the local stack and DELETE its data (databases and queues)
+    prompt: This deletes all local Postgres and RabbitMQ data. Continue?
+    cmds:
+      - docker compose -f deploy/compose.dev.yml down -v
+
+  logs:
+    desc: 'Follow the local stack logs: task logs -- postgres'
+    cmds:
+      - docker compose -f deploy/compose.dev.yml logs -f --tail=100 {{.CLI_ARGS}}
+
+  psql:
+    desc: Open a psql shell in the local database
+    interactive: true
+    cmds:
+      - docker compose -f deploy/compose.dev.yml exec postgres psql -U afya -d afya
+
+  migrate:
+    desc: Apply every module's migrations to the local database
+    cmds:
+      - DATABASE_URL="${DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" go run ./cmd/migrate
+
+  test:db:
+    desc: Run the tests that need a real Postgres (start it first with `task up`)
+    cmds:
+      - TEST_DATABASE_URL="${TEST_DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" go test -count=1 ./internal/platform/db/...
+
   module:new:
     desc: 'Create a module: task module:new -- <name> "<purpose>" [extra/folder ...]'
     cmds:
