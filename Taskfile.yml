@@ -73,6 +73,16 @@ tasks:
     cmds:
       - DATABASE_URL="${DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" go run ./cmd/migrate
 
+  db:logins:
+    desc: Create the local afya_app and afya_console logins (run `task migrate` first; throwaway passwords)
+    cmds:
+      - docker compose -f deploy/compose.dev.yml exec -T postgres psql -U afya -d afya -v ON_ERROR_STOP=1 -q < deploy/dev/logins.sql
+
+  rls:check:
+    desc: Fail if any table lacks the clinic isolation (run `task migrate` first)
+    cmds:
+      - DATABASE_URL="${DATABASE_URL:-postgres://afya:afya_dev@127.0.0.1:5433/afya?sslmode=disable}" go run ./tools/rlslint
+
   test:integration:
     aliases: [test:db]
     desc: Run every test, including those that need the real Postgres and RabbitMQ (start them first with `task up`)

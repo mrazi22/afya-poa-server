@@ -55,6 +55,19 @@ Each lives in `internal/platform`, imports no module, and has its own tests. A m
 
 How an event travels: use case transaction writes the change and `outbox.Add` together, the relay publishes it to the `afya.events` topic exchange (routing key = event type) and records it, each subscribed module's queue receives it, and its handler applies it inside `inbox.Handle`. See [ADR 0003](adr/0003-events-and-timers.md).
 
+## Keeping clinics apart
+
+Every table that holds a clinic's rows has a `clinic_id uuid NOT NULL` column and forced row-level security. A module does four things for each such table, in the migration that creates it:
+
+```sql
+CREATE TABLE payments.payment (id uuid PRIMARY KEY, clinic_id uuid NOT NULL, ...);
+SELECT tenancy.enable_clinic_rls('payments.payment');                 -- RLS on, forced, the one standard policy
+GRANT USAGE ON SCHEMA payments TO app_role;                           -- once per schema
+GRANT SELECT, INSERT, UPDATE ON payments.payment TO app_role;         -- what the table needs, never TRUNCATE
+```
+
+and adds a seed for it in `internal/wiring/leak_seeds_test.go`. In code, find the clinic first (session, entry link, callback token, queue row), then `ctx = tenant.With(ctx, clinic)` and run the use case with `tenant.InTx(ctx, pool, func(tx pgx.Tx) error { ... })`. Nothing else may set the clinic, and the API connects as a member of `app_role`, never as the table owner. Queue tables that workers read across clinics, and tables that hold no clinic's rows, go on the reviewed lists in `internal/wiring/rls.go`. `task rls:check` (`tools/rlslint`) and `go test` fail the build for anything missed. See [ADR 0004](adr/0004-tenant-isolation.md).
+
 ## Migrations
 
 Each module owns one Postgres schema, named like the module, and its own migrations: plain `.sql` files (goose format, `-- +goose Up`) under `internal/<module>/internal/adapters/postgres/migrations`, named `0001_...sql`, `0002_...sql`. They only go forward.
@@ -63,7 +76,7 @@ To register them: the module's public package embeds that folder and exposes it 
 
 ## Running locally
 
-Docker Desktop must be running. `task up` starts Postgres (host port 5433) and RabbitMQ (5672, management page on 15672) from `deploy/compose.dev.yml`; `task migrate` applies the migrations; `task test:integration` runs every test, including those that need the real Postgres and RabbitMQ (without the stack they skip themselves, so plain `go test ./...` still works); `task down` stops the stack and `task reset` also deletes its data. The user created by the compose file owns the tables and bypasses row-level security, so the application must not connect as that user; Tenancy S0 adds the restricted application role.
+Docker Desktop must be running. `task up` starts Postgres (host port 5433) and RabbitMQ (5672, management page on 15672) from `deploy/compose.dev.yml`; `task migrate` applies the migrations; `task test:integration` runs every test, including those that need the real Postgres and RabbitMQ (without the stack they skip themselves, so plain `go test ./...` still works); `task down` stops the stack and `task reset` also deletes its data. The user created by the compose file owns the tables and bypasses row-level security, so the application must not connect as that user: `task db:logins` (after `task migrate`) creates `afya_app` and `afya_console`, plain members of the two roles the tenancy migration makes, and `task rls:check` runs the isolation check.
 
 ## Removing a module
 

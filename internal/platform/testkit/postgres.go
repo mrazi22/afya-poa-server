@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// schemaSeq numbers the scratch schemas made by this process.
+var schemaSeq atomic.Int64
 
 // Postgres returns a pool on the test database (TEST_DATABASE_URL) and the name of a schema that
 // exists only for this test: it is dropped, with everything in it, when the test ends. The test
@@ -26,7 +30,9 @@ func Postgres(t testing.TB) (*pgxpool.Pool, string) {
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
 	}
-	schema := fmt.Sprintf("zt%d", time.Now().UnixNano())
+	// The clock alone is not unique enough: on Windows it ticks every 100 ns, and several tests
+	// (in this process and in other packages' processes) can start in the same tick.
+	schema := fmt.Sprintf("zt%d_%d_%d", time.Now().UnixNano(), os.Getpid(), schemaSeq.Add(1))
 	if _, err := pool.Exec(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
 		pool.Close()
 		t.Fatalf("create test schema: %v", err)

@@ -2,7 +2,7 @@
 
 The Go server for Afya Poa, a multi-clinic telehealth platform for Kenya.
 
-**Status:** skeleton, a local stack and the Phase 0 shared libraries (money, ids, clock, transaction helper, durable timers, outbox and relay, inbox, RabbitMQ publisher and consumer). The folder structure, the module skeletons, the architecture tests, a Postgres and RabbitMQ compose file and the migration runner are in place; there is no business code yet. `cmd/api` serves `GET /healthz` only, and no module has a migration yet. `cmd/worker` and `cmd/console` exist as stubs that exit with "not implemented yet".
+**Status:** skeleton, a local stack, the Phase 0 shared libraries (money, ids, clock, transaction helper, durable timers, outbox and relay, inbox, RabbitMQ publisher and consumer) and Tenancy S0, the machinery that keeps clinics apart (database roles, the tenant context, forced row-level security with a build-time check and a generated leak test). The folder structure, the module skeletons, the architecture tests, a Postgres and RabbitMQ compose file and the migration runner are in place; there is no business code yet. `cmd/api` serves `GET /healthz` only, and the tenancy module's one migration creates roles and functions, no tables. `cmd/worker` and `cmd/console` exist as stubs that exit with "not implemented yet".
 
 ## Where things are
 
@@ -25,6 +25,8 @@ Local stack (Docker Desktop must be running):
 ```
 task up          # Postgres on 127.0.0.1:5433, RabbitMQ on 5672 (management page on 15672)
 task migrate     # apply every module's migrations
+task db:logins   # the afya_app and afya_console logins (plain roles, so row-level security applies)
+task rls:check   # fail if any table lacks the clinic isolation
 task test:integration   # every test, including those that need the real Postgres and RabbitMQ
 task psql        # a psql shell in the local database
 task down        # stop, keep the data
