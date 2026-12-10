@@ -243,6 +243,37 @@ func TestRLSCheckCatchesWhatItIsMeantTo(t *testing.T) {
 			},
 			want: []string{"both:listed-twice"},
 		},
+		{
+			name:  "a SECURITY DEFINER function that is not on the reviewed list",
+			setup: []string{definer(q("door"), "SET search_path = pg_catalog, pg_temp", true)},
+			want:  []string{"door:definer-unlisted"},
+		},
+		{
+			name:   "a reviewed SECURITY DEFINER function with a fixed search_path and no PUBLIC access passes",
+			setup:  []string{definer(q("door"), "SET search_path = pg_catalog, pg_temp", true)},
+			policy: func() rls.Policy { return definers(schema, "door") },
+		},
+		{
+			name:   "a reviewed SECURITY DEFINER function without a fixed search_path",
+			setup:  []string{definer(q("door"), "", true)},
+			policy: func() rls.Policy { return definers(schema, "door") },
+			want:   []string{"door:definer-search-path"},
+		},
+		{
+			name:   "a reviewed SECURITY DEFINER function that PUBLIC may execute",
+			setup:  []string{definer(q("door"), "SET search_path = pg_catalog, pg_temp", false)},
+			policy: func() rls.Policy { return definers(schema, "door") },
+			want:   []string{"door:definer-public"},
+		},
+		{
+			name:   "a reviewed SECURITY DEFINER function that no longer exists",
+			policy: func() rls.Policy { return definers(schema, "gone") },
+			want:   []string{"gone:stale-entry"},
+		},
+		{
+			name:  "an ordinary function is not a door",
+			setup: []string{`CREATE FUNCTION ` + q("plain") + `() RETURNS int LANGUAGE sql AS 'SELECT 1'`},
+		},
 	}
 
 	for _, c := range cases {
@@ -273,6 +304,22 @@ func partitioned(table string) string {
 	          PARTITION BY RANGE (at);
 	        CREATE TABLE ` + table + `_2026 PARTITION OF ` + table + `
 	          FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')`
+}
+
+// definer returns the statements that create a SECURITY DEFINER function (a name already quoted with
+// its schema), with the given extra clause such as SET search_path, and takes execution away from
+// PUBLIC when revoke is true.
+func definer(fn, clause string, revoke bool) string {
+	s := `CREATE FUNCTION ` + fn + `() RETURNS int LANGUAGE sql SECURITY DEFINER ` + clause + ` AS 'SELECT 1'`
+	if revoke {
+		s += `; REVOKE ALL ON FUNCTION ` + fn + `() FROM PUBLIC`
+	}
+	return s
+}
+
+// definers is a policy for schema that lists function as a reviewed SECURITY DEFINER function.
+func definers(schema, function string) rls.Policy {
+	return rls.Policy{Schemas: []string{schema}, Definers: []rls.Entry{{Table: schema + "." + function, Reason: "a test"}}}
 }
 
 // appendOnly is a policy for schema that lists table as append-only.

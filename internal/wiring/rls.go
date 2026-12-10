@@ -14,7 +14,7 @@ func RLSPolicy() rls.Policy {
 	for _, m := range Migrations() {
 		schemas = append(schemas, m.Module)
 	}
-	return rls.Policy{Schemas: schemas, Exempt: rlsExempt, Global: rlsGlobal, AppendOnly: rlsAppendOnly}
+	return rls.Policy{Schemas: schemas, Exempt: rlsExempt, Global: rlsGlobal, AppendOnly: rlsAppendOnly, Definers: rlsDefiners}
 }
 
 // rlsExempt lists clinic-keyed tables that skip row-level security because workers (the outbox
@@ -24,12 +24,14 @@ func RLSPolicy() rls.Policy {
 //
 //	{Table: "payments.outbox", Reason: "event queue: ids and times only, read by the relay across clinics"},
 var rlsExempt = []rls.Entry{
+	{Table: "tenancy.outbox", Reason: "event queue: ids, types and times only (clinic.created and the lifecycle events), read by the relay across clinics"},
 	{Table: "identity.outbox", Reason: "event queue: ids, types and times only (budget thresholds and authentication anomalies), read by the relay across clinics"},
 }
 
 // rlsGlobal lists tables that hold no clinic's rows: the data belongs to the platform. For example
 // tenancy.plan and tenancy.platform_setting.
 var rlsGlobal = []rls.Entry{
+	{Table: "tenancy.slug_reserved", Reason: "words no clinic may take as its address; the platform's own list, with no clinic's data"},
 	{Table: "identity.staff_user", Reason: "a staff member belongs to a person who may work at several clinics, not to one clinic; what they may do at each is in identity.membership, which has row-level security"},
 	{Table: "identity.doctor_registration", Reason: "a doctor's professional standing (licence, KMPDC number) belongs to the person, whichever clinics they work at"},
 	{Table: "identity.connected_account", Reason: "a doctor's Google link belongs to the person; the tokens themselves are in Infisical, only their path is here"},
@@ -40,5 +42,12 @@ var rlsGlobal = []rls.Entry{
 // not UPDATE or DELETE them, at table or column level. These tables are still clinic tables and
 // follow every rule above; the list only adds the rule about rewriting.
 var rlsAppendOnly = []rls.Entry{
+	{Table: "tenancy.status_history", Reason: "what happened to each clinic's status, and who did it: rows are added, never changed or removed"},
 	{Table: "audit.entry", Reason: "the audit trail: rows are added, never changed or removed (the retention job drops whole months)"},
+}
+
+// rlsDefiners lists the SECURITY DEFINER functions in module schemas. Such a function runs with its
+// owner's rights and so skips row-level security: each is a door, and each needs a reason.
+var rlsDefiners = []rls.Entry{
+	{Table: "tenancy.resolve_slug", Reason: "finds a clinic from the exact address in its link before any clinic context exists; owned by a role that can read six public columns of the registry, answers for one slug and cannot list"},
 }

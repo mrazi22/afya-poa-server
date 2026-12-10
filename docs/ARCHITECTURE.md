@@ -111,6 +111,8 @@ What sign-in needs from the other modules is a small interface in `identity/pati
 
 Each module owns one Postgres schema, named like the module, and its own migrations: plain `.sql` files (goose format, `-- +goose Up`) under `internal/<module>/internal/adapters/postgres/migrations`, named `0001_...sql`, `0002_...sql`. They only go forward.
 
+The clinic registry (Tenancy S1) is `tenancy.clinic`, an ordinary clinic table, with one deliberate door: `tenancy.resolve_slug(text)` finds a clinic from the exact address in a link before any clinic context exists, and the isolation lint reviews every `SECURITY DEFINER` function the way it reviews tables (`rlsDefiners` in `internal/wiring/rls.go`). `tenancy.Module` has an API side (read the registry as `app_role`, the public entry page, the clinic keys) and a console side (create clinics and run the saga as `console_role`); a process builds the sides it serves. The clinic keys live in Infisical behind the `Vault` port and seal data through `internal/platform/crypto.Sealer`. See [ADR 0008](adr/0008-clinic-registry.md).
+
 To register them: the module's public package embeds that folder and exposes it as `Migrations() fs.FS`, and `internal/wiring/migrations.go` adds one line for it, in dependency order (tenancy, audit, identity, then the rest). `task migrate` (`cmd/migrate`) creates each schema if needed and applies what is pending. A module's version table lives inside its schema (`<module>.goose_version`), so dropping the schema removes the module completely. See [ADR 0002](adr/0002-migrations.md).
 
 ## Running locally
