@@ -87,6 +87,20 @@ Call `Record` before returning any data. Who did it, in which clinic and in whic
 
 A new action is a pull request to `internal/audit/actions_<module>.go`: its category, retention class, whether a reason is required, the subject kinds and the sections are decided there, not by the caller. The test of a module's use case uses `audit.NewFake()`, which applies the real catalogue and principal rules and keeps the entries in memory (`Recorded()`). The trail is append-only and nobody may rewrite it: the API role can only add and read, the table's owner is stopped by a trigger, and `tools/rlslint` fails the build if a role is ever given `UPDATE`, `DELETE` or a right on a monthly partition. See [ADR 0005](adr/0005-audit-write-path.md).
 
+## Authorising
+
+Every request is authenticated and authorised, and the default answer is no. A module asks Identity before it discloses or changes anything:
+
+```go
+if err := authz.Can(ctx, perm, authz.Resource{Kind: kind, ID: id, Clinic: clinic, Doctor: assignedDoctor}); err != nil {
+	return err // identity.ErrForbidden (already written to the audit trail), or identity.ErrStepUp: sign in again with a second factor
+}
+```
+
+The permissions are the variables declared in `internal/identity/permissions.go`, one per row of the design's permission table; a permission that is not declared does not compile, and adding one is a pull request that also adds its row to the matrix test (`permissions_test.go`, which tries every permission against every kind of actor and fails for any row it does not list). Identity's middleware builds the actor once per request from the database (roles come from the membership table on each request) and sets it with `identity.WithActor`, which also sets the principal the audit trail records. Rules are closed data (a role and a relationship such as "assigned doctor"), checked in a fixed order: the clinic, then the role and the relationship, then, for the sensitive actions (payments, refunds, reassigning or cancelling a consult, exports and legal holds, staff and role changes), a multi-factor sign-in no older than 15 minutes. A module cannot import Identity, so it names permissions as strings in its own port and wiring resolves them with `identity.LookupPermission` (an unknown name is a refusal).
+
+Rate limits for sign-in (codes per phone, address and clinic, wrong dates of birth) are `app.Limiter` inside the Identity module: it counts allowed attempts per keyed hash, records all of them or none, and keeps its own transaction so a refused request does not erase them. Codes, cookie values and tokens exist in the database only as keyed hashes. See [ADR 0006](adr/0006-identity-rules-before-login.md).
+
 ## Migrations
 
 Each module owns one Postgres schema, named like the module, and its own migrations: plain `.sql` files (goose format, `-- +goose Up`) under `internal/<module>/internal/adapters/postgres/migrations`, named `0001_...sql`, `0002_...sql`. They only go forward.

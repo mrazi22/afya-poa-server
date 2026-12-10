@@ -27,6 +27,9 @@ func TestAuditsOwnActionsAreInTheCatalogue(t *testing.T) {
 		if strings.HasPrefix(k.String(), "audit.test.") {
 			continue // added by export_test.go
 		}
+		if !strings.HasPrefix(k.String(), "audit.") {
+			continue // another module's action: pinned in its own test
+		}
 		def, _ := catalogue.Lookup(k)
 		got[k.String()] = string(def.Category)
 	}
@@ -37,6 +40,26 @@ func TestAuditsOwnActionsAreInTheCatalogue(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("the catalogue holds %d audit actions, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// TestIdentityActionsAreInTheCatalogue pins the one action Identity S0 records: a refusal, written as
+// a DENIED entry. It is a SECURITY entry, so a failure to write it never turns a refusal into an
+// error, it must name the permission as its reason, and it takes the subjects Identity can be asked
+// about (internal/wiring checks that those are the same as Identity's resource kinds).
+func TestIdentityActionsAreInTheCatalogue(t *testing.T) {
+	def, ok := catalogue.Lookup(IdentityAuthzRefused)
+	if !ok {
+		t.Fatal("identity.authz.refused is not in the catalogue")
+	}
+	if IdentityAuthzRefused.String() != "identity.authz.refused" || def.Category != "SECURITY" || def.Retention != "SECURITY" {
+		t.Errorf("got %s, category %s, retention %s", IdentityAuthzRefused, def.Category, def.Retention)
+	}
+	if !def.Category.FailOpen() {
+		t.Error("a refusal's entry must be best effort")
+	}
+	if len(def.Subjects) != 7 || def.SubjectRequired {
+		t.Errorf("subjects %v, required %v", def.Subjects, def.SubjectRequired)
 	}
 }
 

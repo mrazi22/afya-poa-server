@@ -27,7 +27,12 @@ var rlsExempt = []rls.Entry{}
 
 // rlsGlobal lists tables that hold no clinic's rows: the data belongs to the platform. For example
 // tenancy.plan and tenancy.platform_setting.
-var rlsGlobal = []rls.Entry{}
+var rlsGlobal = []rls.Entry{
+	{Table: "identity.staff_user", Reason: "a staff member belongs to a person who may work at several clinics, not to one clinic; what they may do at each is in identity.membership, which has row-level security"},
+	{Table: "identity.doctor_registration", Reason: "a doctor's professional standing (licence, KMPDC number) belongs to the person, whichever clinics they work at"},
+	{Table: "identity.connected_account", Reason: "a doctor's Google link belongs to the person; the tokens themselves are in Infisical, only their path is here"},
+	{Table: "identity.rate_event", Reason: "rate counters keyed by keyed hashes of a phone, an address or a clinic, limited across clinics on purpose; no names, numbers or clinic rows"},
+}
 
 // rlsAppendOnly lists tables whose rows nobody rewrites once they are written. The API role may
 // not UPDATE or DELETE them, at table or column level. These tables are still clinic tables and
