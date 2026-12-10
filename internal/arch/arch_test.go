@@ -203,6 +203,7 @@ func TestOnlyTheTenantPackageSetsTheClinic(t *testing.T) {
 // forbidden lists, for each layer, the layers of the same module it must not import.
 var forbidden = map[string][]string{
 	"ports":    {"app", "adapters", "http", "jobs", "inbox"},
+	"authz":    {"app", "adapters", "http", "jobs", "inbox"}, // the rules read domain and nothing that does I/O
 	"app":      {"adapters", "http", "jobs", "inbox"},
 	"adapters": {"app", "http", "jobs", "inbox"},
 	"http":     {"adapters"},
