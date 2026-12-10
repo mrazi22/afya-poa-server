@@ -51,6 +51,17 @@ func (s *RateStore) Take(_ context.Context, now time.Time, buckets []ports.Hashe
 	return out, nil
 }
 
+// Peek implements ports.RateStore.
+func (s *RateStore) Peek(_ context.Context, now time.Time, buckets []ports.HashedBucket) ([][]domain.Reading, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]domain.Reading, len(buckets))
+	for i, b := range buckets {
+		out[i] = domain.Read(now, s.events[id(b)], b.Limits)
+	}
+	return out, nil
+}
+
 // Prune implements ports.RateStore.
 func (s *RateStore) Prune(_ context.Context, before time.Time) (int64, error) {
 	s.mu.Lock()

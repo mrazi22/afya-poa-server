@@ -73,8 +73,9 @@ func TestRolesAreOrderedAndValidated(t *testing.T) {
 	}
 }
 
+// The first five are the design's list (section 5); trip_note is S1's own, for noting once an hour that a limit ran out.
 func TestScopesMatchTheDesign(t *testing.T) {
-	want := []domain.Scope{"otp_phone", "otp_ip", "otp_clinic", "dob_phone", "login_ip"}
+	want := []domain.Scope{"otp_phone", "otp_ip", "otp_clinic", "dob_phone", "login_ip", "trip_note"}
 	if len(domain.Scopes) != len(want) {
 		t.Fatalf("scopes = %v, want %v", domain.Scopes, want)
 	}

@@ -23,7 +23,9 @@ func RLSPolicy() rls.Policy {
 // that adopts the outbox, inbox or timers library adds its tables, for example
 //
 //	{Table: "payments.outbox", Reason: "event queue: ids and times only, read by the relay across clinics"},
-var rlsExempt = []rls.Entry{}
+var rlsExempt = []rls.Entry{
+	{Table: "identity.outbox", Reason: "event queue: ids, types and times only (budget thresholds and authentication anomalies), read by the relay across clinics"},
+}
 
 // rlsGlobal lists tables that hold no clinic's rows: the data belongs to the platform. For example
 // tenancy.plan and tenancy.platform_setting.

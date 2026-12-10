@@ -38,6 +38,11 @@ type RateStore interface {
 	// connection and transaction, so the record outlives a request that is rolled back.
 	Take(ctx context.Context, now time.Time, buckets []HashedBucket) (RateOutcome, error)
 
+	// Peek reads what Take would read, without recording anything and without taking locks: one
+	// slice of readings per bucket, one reading per limit. It is for deciding how careful to be (is a
+	// proof of work needed?); only Take decides whether an attempt is allowed.
+	Peek(ctx context.Context, now time.Time, buckets []HashedBucket) ([][]domain.Reading, error)
+
 	// Prune deletes attempts stamped before the given time and returns how many.
 	Prune(ctx context.Context, before time.Time) (int64, error)
 }

@@ -51,22 +51,10 @@ func (s *RateStore) Take(ctx context.Context, now time.Time, buckets []ports.Has
 
 		out.Allowed = true
 		for i, b := range buckets {
-			var longest time.Duration
-			for _, l := range b.Limits {
-				longest = max(longest, l.Window)
+			var err error
+			if out.Readings[i], err = readBucket(ctx, tx, now, b); err != nil {
+				return err
 			}
-			// Attempts stamped later than now count too (a clock that went backwards must not
-			// loosen a limit), so the lower bound is the only filter.
-			rows, err := tx.Query(ctx, `SELECT at FROM identity.rate_event WHERE scope = $1 AND key_hash = $2 AND at > $3`,
-				string(b.Scope), b.Key, now.Add(-longest))
-			if err != nil {
-				return fmt.Errorf("read %s: %w", b.Scope, err)
-			}
-			events, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
-			if err != nil {
-				return fmt.Errorf("read %s: %w", b.Scope, err)
-			}
-			out.Readings[i] = domain.Read(now, events, b.Limits)
 			for _, r := range out.Readings[i] {
 				if r.Exceeded() {
 					out.Allowed = false
@@ -86,6 +74,44 @@ func (s *RateStore) Take(ctx context.Context, now time.Time, buckets []ports.Has
 	})
 	if err != nil {
 		return ports.RateOutcome{}, err
+	}
+	return out, nil
+}
+
+// readBucket reads the attempts on one key and applies its limits. Attempts stamped later than now
+// count too (a clock that went backwards must not loosen a limit), so the lower bound is the only
+// filter.
+func readBucket(ctx context.Context, q db.DBTX, now time.Time, b ports.HashedBucket) ([]domain.Reading, error) {
+	var longest time.Duration
+	for _, l := range b.Limits {
+		longest = max(longest, l.Window)
+	}
+	rows, err := q.Query(ctx, `SELECT at FROM identity.rate_event WHERE scope = $1 AND key_hash = $2 AND at > $3`,
+		string(b.Scope), b.Key, now.Add(-longest))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", b.Scope, err)
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", b.Scope, err)
+	}
+	return domain.Read(now, events, b.Limits), nil
+}
+
+// Peek implements ports.RateStore. It takes no lock and writes nothing.
+func (s *RateStore) Peek(ctx context.Context, now time.Time, buckets []ports.HashedBucket) ([][]domain.Reading, error) {
+	out := make([][]domain.Reading, len(buckets))
+	err := db.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		for i, b := range buckets {
+			var err error
+			if out[i], err = readBucket(ctx, tx, now, b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

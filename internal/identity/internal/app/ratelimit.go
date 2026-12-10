@@ -61,33 +61,56 @@ type Limiter struct {
 	Clock   clock.Clock
 }
 
-// Take asks for one attempt on every bucket at once. If every limit has room, one attempt is
-// recorded on each bucket and the verdict is allowed. If any limit is full, nothing is recorded and
-// the verdict names every limit that refused. The keys are hashed here: the store sees no phone
-// number and no address.
-func (l *Limiter) Take(ctx context.Context, buckets ...domain.Bucket) (Verdict, error) {
+// hash checks the buckets and hashes their keys: the store sees no phone number and no address.
+func (l *Limiter) hash(buckets []domain.Bucket) ([]ports.HashedBucket, error) {
 	if len(buckets) == 0 {
-		return Verdict{}, ErrNoBuckets
+		return nil, ErrNoBuckets
 	}
 	hashed := make([]ports.HashedBucket, len(buckets))
 	seen := map[string]bool{}
 	for i, b := range buckets {
 		if !b.Scope.Valid() || b.Key == "" || len(b.Limits) == 0 {
-			return Verdict{}, fmt.Errorf("%w (bucket %d)", ErrBadBucket, i)
+			return nil, fmt.Errorf("%w (bucket %d)", ErrBadBucket, i)
 		}
 		for _, lim := range b.Limits {
 			if err := lim.Validate(); err != nil {
-				return Verdict{}, fmt.Errorf("bucket %d: %w", i, err)
+				return nil, fmt.Errorf("bucket %d: %w", i, err)
 			}
 		}
 		id := string(b.Scope) + "\x00" + b.Key
 		if seen[id] {
-			return Verdict{}, ErrDuplicateKey
+			return nil, ErrDuplicateKey
 		}
 		seen[id] = true
 		hashed[i] = ports.HashedBucket{Scope: b.Scope, Key: l.Secrets.RateKey(b.Scope, b.Key), Limits: b.Limits}
 	}
+	return hashed, nil
+}
 
+// Peek reads the buckets without recording an attempt: one slice of readings per bucket, one
+// reading per limit. It is for deciding how careful to be, never for deciding whether to allow an
+// attempt, because nothing is locked between a Peek and a Take.
+func (l *Limiter) Peek(ctx context.Context, buckets ...domain.Bucket) ([][]domain.Reading, error) {
+	hashed, err := l.hash(buckets)
+	if err != nil {
+		return nil, err
+	}
+	out, err := l.Store.Peek(ctx, l.Clock.Now(), hashed)
+	if err != nil {
+		return nil, fmt.Errorf("identity: rate limit: %w", err)
+	}
+	return out, nil
+}
+
+// Take asks for one attempt on every bucket at once. If every limit has room, one attempt is
+// recorded on each bucket and the verdict is allowed. If any limit is full, nothing is recorded and
+// the verdict names every limit that refused. The keys are hashed here: the store sees no phone
+// number and no address.
+func (l *Limiter) Take(ctx context.Context, buckets ...domain.Bucket) (Verdict, error) {
+	hashed, err := l.hash(buckets)
+	if err != nil {
+		return Verdict{}, err
+	}
 	out, err := l.Store.Take(ctx, l.Clock.Now(), hashed)
 	if err != nil {
 		return Verdict{}, fmt.Errorf("identity: rate limit: %w", err)
