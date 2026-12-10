@@ -26,7 +26,7 @@ docs/runbooks    one per alert
 1. A module never imports another module. They meet in `internal/wiring`.
 2. The Go compiler stops anyone importing a module's `internal/` folder.
 3. `internal/platform` imports no module and not `wiring`.
-4. Inside a module: `domain` imports only the standard library, money and ids; `app` and `ports` never import `adapters`, `http`, `jobs` or `inbox`; `adapters` never import `app`, `http`, `jobs` or `inbox`.
+4. Inside a module: `domain` imports only the standard library, money and ids; `app` and `ports` never import `adapters`, `http`, `jobs` or `inbox`; `adapters` never import `app`, `http`, `jobs` or `inbox`. (The tests of `app` may import the module's own `adapters/fake`; the use case code may not.)
 5. One file per use case in `app/`, one transaction per use case.
 6. Every outside dependency (Keycloak, SMS, Daraja, Google, storage, malware scan) has a fake in `adapters/fake`.
 7. The only shared transaction between modules is Consultation's handler run by Payments on confirmation. Everything else leaves as an outbox event.
@@ -50,6 +50,7 @@ Each lives in `internal/platform`, imports no module, and has its own tests. A m
 | Time | `clock` | Take a `clock.Clock`, never call `time.Now`. Tests move a `clock.Fake`. |
 | A transaction | `db.InTx` | Commit if the function returns nil, roll back on an error or a panic. A use case is one call. |
 | A clock that survives restarts | `timers` | One `<schema>.timer` table. `Set` and `Cancel` run in the use case's transaction. A `Runner` fires due timers with a row lock, in a savepoint, so a failing handler is undone and retried with backoff, then parked. |
+| Who is acting | `principal` | The verified actor (kind, id, role, clinic, support grant, session) and the request (id, address, device) travel in the context: `principal.With`, `principal.From`. Identity's middleware sets them; nobody passes an actor as an argument. |
 | Telling other modules | `outbox` | `Writer.Add` in the use case's transaction. A `Relay` (a worker role) publishes through a `Publisher`. Events carry ids and times only. At least once. |
 | Hearing other modules | `inbox`, `rabbit` | `rabbit.Start` runs a handler over the events you subscribe to. Wrap the work in `inbox.Handle` so a duplicate is applied once. A failing event is retried, then lands in the dead-letter queue. |
 
@@ -67,6 +68,24 @@ GRANT SELECT, INSERT, UPDATE ON payments.payment TO app_role;         -- what th
 ```
 
 and adds a seed for it in `internal/wiring/leak_seeds_test.go`. In code, find the clinic first (session, entry link, callback token, queue row), then `ctx = tenant.With(ctx, clinic)` and run the use case with `tenant.InTx(ctx, pool, func(tx pgx.Tx) error { ... })`. Nothing else may set the clinic, and the API connects as a member of `app_role`, never as the table owner. Queue tables that workers read across clinics, and tables that hold no clinic's rows, go on the reviewed lists in `internal/wiring/rls.go`. `task rls:check` (`tools/rlslint`) and `go test` fail the build for anything missed. See [ADR 0004](adr/0004-tenant-isolation.md).
+
+## Recording what happened
+
+Every action that discloses or changes something writes an audit entry in the same transaction, so the entry exists if and only if the action committed. A module takes an `audit.Audit` from wiring and does, inside `tenant.InTx`:
+
+```go
+if err := a.Record(ctx, tx, audit.Entry{
+	Action:   audit.RecordsPatientPageOpened,                       // a key declared in actions_records.go (Records adds its own); a string does not compile
+	Subject:  audit.Subject{Kind: "patient", ID: patientID},
+	Sections: []string{"summary", "lab_results"},                    // only where the catalogue lists sections
+}); err != nil {
+	return err // a read that cannot be recorded does not happen
+}
+```
+
+Call `Record` before returning any data. Who did it, in which clinic and in which request come from the context (`principal`), never from the arguments. A refusal is `RecordDenied(ctx, entry)`, which writes on its own connection so it survives the rollback of the request. SECURITY actions (sign-ins) are best effort and never fail the request; everything else fails closed.
+
+A new action is a pull request to `internal/audit/actions_<module>.go`: its category, retention class, whether a reason is required, the subject kinds and the sections are decided there, not by the caller. The test of a module's use case uses `audit.NewFake()`, which applies the real catalogue and principal rules and keeps the entries in memory (`Recorded()`). The trail is append-only and nobody may rewrite it: the API role can only add and read, the table's owner is stopped by a trigger, and `tools/rlslint` fails the build if a role is ever given `UPDATE`, `DELETE` or a right on a monthly partition. See [ADR 0005](adr/0005-audit-write-path.md).
 
 ## Migrations
 

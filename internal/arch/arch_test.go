@@ -217,6 +217,14 @@ var domainMayImport = []string{
 	modulePath + "/internal/platform/ids",
 }
 
+// appTestsMayUseFakes lets the tests of a module's use cases import the module's own in-memory
+// fakes (adapters/fake): that is what the fakes are for. The use case code itself still may not.
+func appTestsMayUseFakes(p pkg, l, imp string) bool {
+	return l == "app" && strings.HasSuffix(imp, "/adapters/fake") &&
+		!slices.Contains(p.Imports, imp) &&
+		(slices.Contains(p.TestImports, imp) || slices.Contains(p.XTestImports, imp))
+}
+
 func TestLayersInsideAModuleImportDownwards(t *testing.T) {
 	for _, p := range listPackages(t) {
 		l := layer(p.ImportPath)
@@ -226,7 +234,7 @@ func TestLayersInsideAModuleImportDownwards(t *testing.T) {
 		owner := area(p.ImportPath)
 		for _, imp := range p.allImports() {
 			if area(imp) == owner {
-				if bad := layer(imp); slices.Contains(forbidden[l], bad) {
+				if bad := layer(imp); slices.Contains(forbidden[l], bad) && !appTestsMayUseFakes(p, l, imp) {
 					t.Errorf("%s (%s) imports %s (%s): not allowed inside a module", p.ImportPath, l, imp, bad)
 				}
 			}
