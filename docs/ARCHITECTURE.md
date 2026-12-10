@@ -101,6 +101,12 @@ The permissions are the variables declared in `internal/identity/permissions.go`
 
 Rate limits for sign-in (codes per phone, address and clinic, wrong dates of birth) are `app.Limiter` inside the Identity module: it counts allowed attempts per keyed hash, records all of them or none, and keeps its own transaction so a refused request does not erase them. Codes, cookie values and tokens exist in the database only as keyed hashes. See [ADR 0006](adr/0006-identity-rules-before-login.md).
 
+### Patient sign-in
+
+A patient is not a Keycloak user. `identity.Module.Patients()` is the whole of it, and the HTTP layer (not built yet) calls five things: `RequestCode` (a phone code, subject to the limits, the clinic's day of codes and, when things look risky, a proof of work the browser solves first), `VerifyCode` (a right code opens a PHONE_VERIFIED session and returns the cookie value once), `Authenticate` (on every request: cookie to actor, looked up in the database each time, so an ended session stops at once), `SignOut`, and for Intake `VerifiedPhone`, `DOBAttempt` (five dates of birth an hour for one phone) and `BindPatient`. `EndSessionsFor` lets another module end a patient's sessions with a reason from a closed list. A session proves a phone and nothing else until it is bound to a patient, and only a bound session carries the patient's id as the actor: until then the actor is the session itself, so the audit trail names an attempt and claims no more.
+
+What sign-in needs from the other modules is a small interface in `identity/patients.go` that wiring satisfies: Messaging sends the code, Tenancy says whether a clinic is open and what its budget of codes is, the clinic keys seal the phone number, and Intake or Consultation say whether a phone has a booking. Until each exists `wiring.Identity` supplies a stand-in that refuses (no code is sent, no clinic is open), never one that allows. A module built without `Deps.Patients` answers every sign-in call with `ErrPatientSignInOff` and accepts no cookie. Its audit facts (`otp.requested`, `login.succeeded`, `login.failed`, `session.revoked`, `rate_limit.tripped`) are `identity.Fact`s that wiring maps to catalogue actions, and its alerts are events in Identity's own outbox. See [ADR 0007](adr/0007-patient-sign-in.md).
+
 ## Migrations
 
 Each module owns one Postgres schema, named like the module, and its own migrations: plain `.sql` files (goose format, `-- +goose Up`) under `internal/<module>/internal/adapters/postgres/migrations`, named `0001_...sql`, `0002_...sql`. They only go forward.

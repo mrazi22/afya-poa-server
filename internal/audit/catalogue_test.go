@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/mrazi22/afya-poa-server/internal/audit/internal/domain"
 )
 
 // TestAuditsOwnActionsAreInTheCatalogue pins the six actions of design decision AU3, with the
@@ -60,6 +62,43 @@ func TestIdentityActionsAreInTheCatalogue(t *testing.T) {
 	}
 	if len(def.Subjects) != 7 || def.SubjectRequired {
 		t.Errorf("subjects %v, required %v", def.Subjects, def.SubjectRequired)
+	}
+}
+
+// TestPatientSignInActionsAreInTheCatalogue pins the five facts Identity S1 records. All are SECURITY
+// entries (best effort, the shortest retention), none may carry free text, and the only reasons are
+// the two that come from a closed list: a limit's scope and a reason for ending sessions.
+func TestPatientSignInActionsAreInTheCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		key       ActionKey
+		name      string
+		subjects  []string
+		mandatory bool
+		reason    bool
+	}{
+		{IdentityOTPRequested, "identity.otp.requested", []string{"challenge"}, true, false},
+		{IdentityLoginSucceeded, "identity.login.succeeded", []string{"session"}, true, false},
+		{IdentityLoginFailed, "identity.login.failed", []string{"challenge"}, false, false},
+		{IdentitySessionRevoked, "identity.session.revoked", []string{"patient"}, true, true},
+		{IdentityRateLimitTripped, "identity.rate_limit.tripped", nil, false, true},
+	} {
+		def, ok := catalogue.Lookup(tc.key)
+		if !ok {
+			t.Errorf("%s is not in the catalogue", tc.name)
+			continue
+		}
+		if tc.key.String() != tc.name || def.Category != "SECURITY" || def.Retention != "SECURITY" || !def.Category.FailOpen() {
+			t.Errorf("%s: got %s, category %s, retention %s", tc.name, tc.key, def.Category, def.Retention)
+		}
+		if strings.Join(def.Subjects, ",") != strings.Join(tc.subjects, ",") || def.SubjectRequired != tc.mandatory {
+			t.Errorf("%s: subjects %v (required %v), want %v (required %v)", tc.name, def.Subjects, def.SubjectRequired, tc.subjects, tc.mandatory)
+		}
+		if (def.Reason == domain.ReasonRequired) != tc.reason {
+			t.Errorf("%s: reason rule %v, want required=%v", tc.name, def.Reason, tc.reason)
+		}
+		if len(def.Sections) != 0 {
+			t.Errorf("%s names sections", tc.name)
+		}
 	}
 }
 

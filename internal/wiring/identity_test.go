@@ -61,7 +61,7 @@ func TestEveryRefusalIsSomethingAuditAccepts(t *testing.T) {
 
 func TestARefusedRequestIsInTheAuditTrail(t *testing.T) {
 	a := audit.NewFake()
-	mod, err := wiring.Identity(a, clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)), nil)
+	mod, err := wiring.Identity(wiring.IdentityDeps{Audit: a, Clock: clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestARefusedRequestIsInTheAuditTrail(t *testing.T) {
 func TestARefusalStandsWhenTheTrailIsDown(t *testing.T) {
 	a := audit.NewFake()
 	a.FailWith(errors.New("database is down"))
-	mod, err := wiring.Identity(a, nil, nil)
+	mod, err := wiring.Identity(wiring.IdentityDeps{Audit: a})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestThePlatformOperatorsRefusalsCannotBeWrittenYet(t *testing.T) {
 	// (Audit S2), so a refusal of the platform operator cannot be recorded. It is still a refusal.
 	a := audit.NewFake()
 	var logs bytes.Buffer
-	mod, _ := wiring.Identity(a, nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	mod, _ := wiring.Identity(wiring.IdentityDeps{Audit: a, Log: slog.New(slog.NewTextHandler(&logs, nil))})
 	ctx := identity.WithActor(context.Background(), identity.Actor{Kind: principal.Platform, ID: ids.New(), SessionID: ids.New()})
 	read, _ := identity.LookupPermission("consult.clinical.read")
 	if err := mod.Authz().Can(ctx, read, identity.Resource{Kind: identity.KindConsult, ID: ids.New()}); !errors.Is(err, identity.ErrForbidden) {

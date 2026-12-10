@@ -17,10 +17,13 @@ const (
 	ScopeOTPClinic Scope = "otp_clinic" // codes sent on behalf of one clinic: its daily budget
 	ScopeDOBPhone  Scope = "dob_phone"  // wrong dates of birth for one phone number
 	ScopeLoginIP   Scope = "login_ip"   // sign-in attempts from one network address
+	// ScopeTripNote marks that a limit running out has been noted this hour (one audit entry and one
+	// alert, not one per refused request), so a flood cannot also flood the trail.
+	ScopeTripNote Scope = "trip_note"
 )
 
 // Scopes lists every scope.
-var Scopes = []Scope{ScopeOTPPhone, ScopeOTPIP, ScopeOTPClinic, ScopeDOBPhone, ScopeLoginIP}
+var Scopes = []Scope{ScopeOTPPhone, ScopeOTPIP, ScopeOTPClinic, ScopeDOBPhone, ScopeLoginIP, ScopeTripNote}
 
 // Valid reports whether s is one of the scopes.
 func (s Scope) Valid() bool {
