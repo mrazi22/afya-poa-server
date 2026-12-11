@@ -21,6 +21,31 @@ import (
 // The function runs as the database owner, so it may insert parent rows first. A clinic table
 // without an entry fails TestEveryClinicTableHasALeakTest.
 var leakSeeds = map[string]testkit.LeakSeed{
+	"tenancy.clinic": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		return seedClinic(ctx, tx, clinic)
+	},
+	"tenancy.status_history": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO tenancy.status_history (clinic_id, to_status, actor) VALUES ($1, 'PENDING_SETUP', 'seed')`, clinic)
+		return err
+	},
+	"tenancy.provision_step": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO tenancy.provision_step (clinic_id, step, status) VALUES ($1, 'key', 'PENDING')`, clinic)
+		return err
+	},
+	"tenancy.clinic_key": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO tenancy.clinic_key (clinic_id, version, status) VALUES ($1, 1, 'ACTIVE')`, clinic)
+		return err
+	},
+
 	// The suite rolls the seed back with everything else it does, so the trail keeps nothing.
 	"audit.entry": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		_, err := tx.Exec(ctx, `
@@ -66,6 +91,17 @@ var leakSeeds = map[string]testkit.LeakSeed{
 			ids.New(), clinic, ids.New())
 		return err
 	},
+}
+
+// seedClinic inserts a clinic's registry row, which the other tenancy tables refer to. The suite's
+// rollback removes it. Called twice for one clinic by a seed that needs it, it is a no-op the second time.
+func seedClinic(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO tenancy.clinic (clinic_id, slug, kind, legal_name, display_name)
+		VALUES ($1, $2, 'DEMO', 'Seed Clinic Ltd', 'Seed Clinic')
+		ON CONFLICT (clinic_id) DO NOTHING`,
+		clinic, "seed-"+clinic.String()[24:])
+	return err
 }
 
 // seedStaffUser inserts a staff member for a membership to refer to. The row has no clinic, so the

@@ -1,0 +1,62 @@
+package app_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
+	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
+	"github.com/mrazi22/afya-poa-server/internal/platform/principal"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/fake"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/app"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
+)
+
+type rig struct {
+	store *fake.Store
+	vault *fake.Vault
+	ident *fake.Identity
+	clock *clock.Fake
+	prov  *app.Provisioner
+	reg   *app.Registry
+	op    principal.Principal
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
+	r := &rig{store: fake.NewStore(clk.Now), vault: fake.NewVault(), ident: fake.NewIdentity(), clock: clk,
+		op: principal.Principal{Kind: principal.Platform, ID: ids.New()}}
+	var err error
+	r.prov, err = app.NewProvisioner(&app.Provisioner{Console: r.store, Vault: r.vault, Identity: r.ident, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.reg, err = app.NewRegistry(&app.Registry{Reader: r.store, Vault: r.vault, Clock: clk, BaseURL: "https://afyapoa.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// operator is a context signed in as the platform operator.
+func (r *rig) operator() context.Context { return principal.With(context.Background(), r.op) }
+
+func form(slug string) domain.NewClinic {
+	return domain.NewClinic{
+		ID: ids.New(), Slug: slug, Kind: domain.Real, LegalName: "Mercy Medical Services Ltd", DisplayName: "Mercy Clinic",
+		OwnerEmail: "owner@mercy.example", PublicPhone: "0722 000 000",
+	}
+}
+
+// create makes a clinic that finishes every step.
+func (r *rig) create(t *testing.T, slug string) ids.ID {
+	t.Helper()
+	in := form(slug)
+	res, err := r.prov.CreateClinic(r.operator(), in)
+	if err != nil || !res.Done {
+		t.Fatalf("create %s: %+v, %v", slug, res, err)
+	}
+	return in.ID
+}

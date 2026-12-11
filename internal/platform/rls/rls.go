@@ -22,6 +22,9 @@
 //     because row-level security on the parent does not apply to a query that names the partition.
 //   - An append-only table is on a reviewed list of tables nobody may rewrite (the audit trail).
 //     The API role may not UPDATE or DELETE it, at table or column level.
+//   - A SECURITY DEFINER function runs with its owner's rights, so it skips row-level security the
+//     way a table owner would. Every one in a module schema must be on a reviewed list, must fix
+//     its search_path, and must not be executable by PUBLIC. (Views are not checked yet.)
 //
 // The lists live in internal/wiring, so a change to any of them shows in review.
 package rls
@@ -52,6 +55,10 @@ type Policy struct {
 	// AppendOnly are tables whose rows nobody rewrites after the insert (the audit trail). The
 	// API role may not UPDATE or DELETE them. They still follow the rules of their kind above.
 	AppendOnly []Entry
+	// Definers are the SECURITY DEFINER functions, "schema.function", that may exist in the
+	// checked schemas. Each is a deliberate door through the row-level security, so each needs a
+	// reason a reviewer can challenge.
+	Definers []Entry
 }
 
 // Violation is one broken rule on one table.
@@ -76,6 +83,9 @@ const (
 	RuleAppendOnly      = "append-only-violated"
 	RuleStaleEntry      = "stale-entry"
 	RuleExemptAndGlobal = "listed-twice"
+	RuleDefinerUnlisted = "definer-unlisted"
+	RuleDefinerPath     = "definer-search-path"
+	RuleDefinerPublic   = "definer-public"
 )
 
 // Report is what Check found.
@@ -206,6 +216,30 @@ func Check(ctx context.Context, q db.DBTX, p Policy) (Report, error) {
 		}
 	}
 
+	definers, err := readDefiners(ctx, q, p.Schemas)
+	if err != nil {
+		return Report{}, err
+	}
+	listed, found := refs(p.Definers), map[string]bool{}
+	for _, d := range definers {
+		found[d.ref] = true
+		if !slices.Contains(listed, d.ref) {
+			add(d.ref, RuleDefinerUnlisted, "it is SECURITY DEFINER, so it runs with its owner's rights and skips row-level security; list it in internal/wiring/rls.go with the reason it needs to")
+			continue
+		}
+		if !d.fixedPath {
+			add(d.ref, RuleDefinerPath, "it is SECURITY DEFINER without a fixed search_path, so a schema the caller controls could stand in for one it uses; add SET search_path = pg_catalog, pg_temp")
+		}
+		if d.publicExec {
+			add(d.ref, RuleDefinerPublic, "PUBLIC may execute it; revoke that and grant the roles that need it")
+		}
+	}
+	for _, e := range p.Definers {
+		if !found[e.Table] {
+			add(e.Table, RuleStaleEntry, "it is on the reviewed list of SECURITY DEFINER functions but no such function exists in the checked schemas")
+		}
+	}
+
 	slices.SortStableFunc(r.Violations, func(a, b Violation) int {
 		if c := strings.Compare(a.Table, b.Table); c != 0 {
 			return c
@@ -219,6 +253,13 @@ func Check(ctx context.Context, q db.DBTX, p Policy) (Report, error) {
 func policyProblem(schema string, pol policyFacts) string {
 	// The console manages the tenancy registry and sees every clinic's row there by design.
 	if schema == "tenancy" && slices.Equal(pol.roles, []string{"console_role"}) {
+		return ""
+	}
+	// The owner of tenancy.resolve_slug reads the registry to find a clinic from the address in its
+	// link, before any clinic context exists. Only that table, only SELECT, only that role; the
+	// function and the column privileges decide what it can actually see.
+	if pol.table == "tenancy.clinic" && pol.name == "resolver_read" && pol.cmd == "SELECT" &&
+		pol.qual == "true" && slices.Equal(pol.roles, []string{"tenancy_resolver"}) {
 		return ""
 	}
 	// A restrictive policy can only take rows away, so it cannot open a hole by itself.
@@ -301,6 +342,40 @@ func readPolicies(ctx context.Context, q db.DBTX, schemas []string) ([]policyFac
 			return nil, fmt.Errorf("rls: read policies: %w", err)
 		}
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type definerFacts struct {
+	ref        string
+	fixedPath  bool
+	publicExec bool
+}
+
+// readDefiners returns every SECURITY DEFINER function in the schemas, with whether it fixes its
+// search_path and whether PUBLIC may execute it. Overloads share a name here: listing the name
+// covers them all, which is why a module should not overload a definer.
+func readDefiners(ctx context.Context, q db.DBTX, schemas []string) ([]definerFacts, error) {
+	rows, err := q.Query(ctx, `
+		SELECT n.nspname || '.' || p.proname,
+		       coalesce(EXISTS (SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg LIKE 'search_path=%'), false),
+		       EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+		                WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')
+		  FROM pg_proc p
+		  JOIN pg_namespace n ON n.oid = p.pronamespace
+		 WHERE p.prosecdef AND n.nspname = ANY($1)
+		 ORDER BY 1`, schemas)
+	if err != nil {
+		return nil, fmt.Errorf("rls: read functions: %w", err)
+	}
+	defer rows.Close()
+	var out []definerFacts
+	for rows.Next() {
+		var d definerFacts
+		if err := rows.Scan(&d.ref, &d.fixedPath, &d.publicExec); err != nil {
+			return nil, fmt.Errorf("rls: read functions: %w", err)
+		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }

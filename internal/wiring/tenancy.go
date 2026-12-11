@@ -1,6 +1,110 @@
 package wiring
 
-import "github.com/mrazi22/afya-poa-server/internal/tenancy"
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/mrazi22/afya-poa-server/internal/identity"
+	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
+	"github.com/mrazi22/afya-poa-server/internal/platform/crypto"
+	"github.com/mrazi22/afya-poa-server/internal/platform/httpx"
+	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy"
+)
+
+// TenancyDeps is what a process gives the tenancy module. The API process sets API, the console
+// process sets Console, and a test sets both.
+type TenancyDeps struct {
+	Clock clock.Clock
+	Log   *slog.Logger
+	// Vault holds the clinic keys (the Infisical adapter). Nil means a stand-in that refuses: no key
+	// is made and none is read, so no clinic can be set up and no phone number sealed. A stand-in
+	// that invented keys would be a hole; one that says no is only a missing feature.
+	Vault tenancy.Vault
+	API   *tenancy.APIDeps
+	// Console turns on creating clinics. Its Identity may be nil until Identity can set a clinic up
+	// (Identity S2): a stand-in then fails that step, so a clinic stops there, PENDING_SETUP, and its
+	// setup can be run again once Identity exists.
+	Console *tenancy.ConsoleDeps
+}
 
 // Tenancy builds the tenancy module with its real adapters.
-func Tenancy() *tenancy.Module { return tenancy.New() }
+func Tenancy(d TenancyDeps) (*tenancy.Module, error) {
+	deps := tenancy.Deps{Clock: d.Clock, Log: d.Log, Vault: d.Vault, API: d.API}
+	if deps.Vault == nil {
+		deps.Vault = noVault{}
+	}
+	if d.Console != nil {
+		c := *d.Console
+		if c.Identity == nil {
+			c.Identity = noIdentityProvisioning{}
+		}
+		deps.Console = &c
+	}
+	return tenancy.New(deps)
+}
+
+type noVault struct{}
+
+func (noVault) Create(context.Context, ids.ID, int) error {
+	return errors.New("the secrets store is not configured")
+}
+func (noVault) Get(context.Context, ids.ID, int) ([]byte, error) {
+	return nil, errors.New("the secrets store is not configured")
+}
+
+type noIdentityProvisioning struct{}
+
+func (noIdentityProvisioning) ProvisionClinic(context.Context, tenancy.ProvisionRequest) error {
+	return errors.New("Identity cannot set a clinic up yet (Identity S2)")
+}
+
+// TenancyClinics answers Identity's question about a clinic from Tenancy: patients may sign in at an
+// active, past-due or suspended clinic, and at no other. A clinic Tenancy has never heard of is
+// closed, not an error; any other failure is returned, so an outage is never read as "closed".
+//
+// The clinic's budget of codes is Identity's default until the plans exist (Tenancy S4) or Messaging
+// says otherwise.
+func TenancyClinics(t tenancy.Tenancy) identity.Clinics { return tenancyClinics{t} }
+
+type tenancyClinics struct{ t tenancy.Tenancy }
+
+func (c tenancyClinics) SignInPolicy(ctx context.Context, clinic ids.ID) (identity.ClinicPolicy, error) {
+	access, err := c.t.Access(ctx, clinic)
+	if errors.Is(err, tenancy.ErrNotFound) {
+		return identity.ClinicPolicy{}, nil
+	}
+	if err != nil {
+		return identity.ClinicPolicy{}, err
+	}
+	return identity.ClinicPolicy{SignInOpen: access.SignIn, Budget: identity.DefaultCodeBudget}, nil
+}
+
+// ClinicSealer seals and opens a clinic's small secrets (a patient's phone number) with that clinic's
+// own key from the secrets store. It is Identity's Sealer.
+func ClinicSealer(t tenancy.Tenancy) identity.Sealer { return crypto.Sealer{Keys: clinicKeys{t}} }
+
+type clinicKeys struct{ t tenancy.Tenancy }
+
+func (k clinicKeys) Current(ctx context.Context, clinic ids.ID) (int, []byte, error) {
+	key, err := k.t.CurrentKey(ctx, clinic)
+	return key.Version, key.Material, err
+}
+
+func (k clinicKeys) Version(ctx context.Context, clinic ids.ID, version int) ([]byte, error) {
+	key, err := k.t.KeyVersion(ctx, clinic, version)
+	return key.Material, err
+}
+
+// APIHandler is the API's HTTP handler: every loaded module's routes behind the shared middleware,
+// and /healthz. It is the one place that says which routes the API process serves.
+func APIHandler(log *slog.Logger, t *tenancy.Module) http.Handler {
+	health := http.NewServeMux()
+	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	return httpx.Handler(log, health, t.Routes()...)
+}
