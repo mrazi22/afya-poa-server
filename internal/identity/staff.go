@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/keycloak"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/postgres"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/app"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/authz"
@@ -38,6 +39,21 @@ type (
 	// PersonSealer seals what belongs to a person and not to a clinic, with the platform's key.
 	PersonSealer = ports.PersonSealer
 )
+
+// KeycloakConfig is how to reach one realm of Keycloak as a sign-in provider (issuer, client,
+// redirect address, the claims that mean a second factor).
+type KeycloakConfig = keycloak.Config
+
+// NewKeycloak returns Keycloak as a sign-in provider for one realm and client. Identity uses it for
+// staff and, with the platform's own realm, the process that serves the console uses it for the
+// operator: the verification of the ID token is the same, so it is written once.
+func NewKeycloak(cfg KeycloakConfig) (OIDC, error) {
+	o, err := keycloak.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return o, nil
+}
 
 // StaffDeps turns staff sign-in and the team's management on. Every field is required: sign-in that
 // could not check a token, find a clinic, seal an address, send an invitation or be audited must not

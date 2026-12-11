@@ -258,3 +258,46 @@ func TestAClinicIsProvisionedOnlyWhenEveryKnownStepIsDone(t *testing.T) {
 		t.Error("a clinic with no steps counts as provisioned")
 	}
 }
+
+func TestAConsoleSessionIsUsableOnlyWhileLiveInsideBothLimitsAndNotRevoked(t *testing.T) {
+	t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	live := domain.ConsoleSession{LastSeenAt: t0, ExpiresAt: t0.Add(domain.ConsoleAbsoluteLimit)}
+	for name, tc := range map[string]struct {
+		s    domain.ConsoleSession
+		now  time.Time
+		want bool
+	}{
+		"just made":                 {live, t0, true},
+		"idle for almost the limit": {live, t0.Add(domain.ConsoleIdleLimit - time.Second), true},
+		"idle for the limit":        {live, t0.Add(domain.ConsoleIdleLimit), false},
+		"seen recently but past the absolute limit": {
+			domain.ConsoleSession{LastSeenAt: t0.Add(domain.ConsoleAbsoluteLimit - time.Minute), ExpiresAt: t0.Add(domain.ConsoleAbsoluteLimit)},
+			t0.Add(domain.ConsoleAbsoluteLimit), false,
+		},
+		"revoked": {domain.ConsoleSession{LastSeenAt: t0, ExpiresAt: live.ExpiresAt, RevokedAt: t0}, t0, false},
+	} {
+		if got := tc.s.Usable(tc.now); got != tc.want {
+			t.Errorf("%s: Usable = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestASecondFactorIsFreshForFifteenMinutesAndNotFromTheFuture(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		authTime time.Time
+		want     bool
+	}{
+		"now":                       {now, true},
+		"a minute short of fifteen": {now.Add(-domain.StepUpWindow + time.Minute), true},
+		"exactly the window":        {now.Add(-domain.StepUpWindow), true},
+		"past the window":           {now.Add(-domain.StepUpWindow - time.Second), false},
+		"a few seconds ahead":       {now.Add(30 * time.Second), true},
+		"an hour ahead":             {now.Add(time.Hour), false},
+		"never":                     {time.Time{}, false},
+	} {
+		if got := (domain.ConsoleSession{AuthTime: tc.authTime}).Fresh(now); got != tc.want {
+			t.Errorf("%s: Fresh = %v, want %v", name, got, tc.want)
+		}
+	}
+}

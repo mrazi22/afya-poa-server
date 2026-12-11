@@ -189,3 +189,29 @@ func TestActionsLiveInTheirModulesFile(t *testing.T) {
 		t.Error("found no define calls at all: the check is looking in the wrong place")
 	}
 }
+
+// TestTenancyConsoleActionsAreInTheCatalogue pins the three actions of the console: PLATFORM entries
+// of the platform's own chain, kept like financial records, that fail closed.
+func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		key     ActionKey
+		name    string
+		subject string
+	}{
+		{TenancyConsoleLoginSucceeded, "tenancy.console.login.succeeded", "session"},
+		{TenancyClinicCreateRequested, "tenancy.clinic.create_requested", "clinic"},
+		{TenancyClinicSetupRun, "tenancy.clinic.setup_run", "clinic"},
+	} {
+		def, ok := catalogue.Lookup(tc.key)
+		if !ok {
+			t.Errorf("%s is not in the catalogue", tc.name)
+			continue
+		}
+		if tc.key.String() != tc.name || def.Category != domain.Platform || def.Retention != domain.RetainFinancial || def.Category.FailOpen() {
+			t.Errorf("%s: got %s, category %s, retention %s", tc.name, tc.key, def.Category, def.Retention)
+		}
+		if strings.Join(def.Subjects, ",") != tc.subject || !def.SubjectRequired || def.Reason != domain.ReasonForbidden {
+			t.Errorf("%s: subjects %v (required %v), reason rule %v", tc.name, def.Subjects, def.SubjectRequired, def.Reason)
+		}
+	}
+}

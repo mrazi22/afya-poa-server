@@ -32,6 +32,9 @@ var rlsExempt = []rls.Entry{
 // tenancy.plan and tenancy.platform_setting.
 var rlsGlobal = []rls.Entry{
 	{Table: "tenancy.slug_reserved", Reason: "words no clinic may take as its address; the platform's own list, with no clinic's data"},
+	{Table: "tenancy.operator", Reason: "the people allowed to operate the platform; they belong to no clinic, and only the console role may touch the table"},
+	{Table: "tenancy.console_session", Reason: "a console session (the cookie's hash, times and the operator's id); no clinic's data, and only the console role may touch the table"},
+	{Table: "tenancy.console_login", Reason: "a console sign-in in flight (state hash, nonce, verifier) for ten minutes; no clinic's data, and only the console role may touch the table"},
 	{Table: "identity.staff_user", Reason: "a staff member belongs to a person who may work at several clinics, not to one clinic; what they may do at each is in identity.membership, which has row-level security"},
 	{Table: "identity.doctor_registration", Reason: "a doctor's professional standing (licence, KMPDC number) belongs to the person, whichever clinics they work at"},
 	{Table: "identity.connected_account", Reason: "a doctor's Google link belongs to the person; the tokens themselves are in Infisical, only their path is here"},
@@ -52,5 +55,6 @@ var rlsAppendOnly = []rls.Entry{
 // owner's rights and so skips row-level security: each is a door, and each needs a reason.
 var rlsDefiners = []rls.Entry{
 	{Table: "tenancy.resolve_slug", Reason: "finds a clinic from the exact address in its link before any clinic context exists; owned by a role that can read six public columns of the registry, answers for one slug and cannot list"},
+	{Table: "audit.record_platform", Reason: "writes an entry in the platform's own chain (the nil clinic) for the console, which has no right on the audit schema; owned by a role that can only insert rows of that chain, fixes the clinic, the actor's kind and the category itself, and reads nothing"},
 	{Table: "identity.clinics_of", Reason: "lists the clinics where one person holds a role, before they have chosen a clinic; owned by a role that can read four columns of the memberships, answers for one person and cannot list anyone else"},
 }

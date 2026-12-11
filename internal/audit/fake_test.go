@@ -57,3 +57,44 @@ func TestNewRefusesMissingDeps(t *testing.T) {
 		t.Error("New accepted no pool")
 	}
 }
+
+func TestRecordPlatformWritesOnlyTheOperatorsOwnEntries(t *testing.T) {
+	operator, clinic, session := ids.New(), ids.New(), ids.New()
+	op := principal.With(context.Background(), principal.Principal{Kind: principal.Platform, ID: operator, Role: "operator", SessionID: session})
+	f := audit.NewFake()
+	var a audit.Audit = f
+
+	if err := a.RecordPlatform(op, nil, audit.Entry{Action: audit.TenancyClinicCreateRequested, Subject: audit.Subject{Kind: "clinic", ID: clinic}}); err != nil {
+		t.Fatal(err)
+	}
+	got := f.Recorded()
+	if len(got) != 1 || got[0].Action != "tenancy.clinic.create_requested" || got[0].ActorKind != principal.Platform ||
+		got[0].ActorID != operator || !got[0].Clinic.IsZero() || got[0].Subject.ID != clinic {
+		t.Fatalf("entry: %+v", got)
+	}
+
+	staff := principal.With(context.Background(), principal.Principal{Kind: principal.Staff, ID: ids.New(), Role: "admin", Clinic: clinic})
+	for name, tc := range map[string]struct {
+		ctx   context.Context
+		entry audit.Entry
+		want  error
+	}{
+		"a staff member":              {staff, audit.Entry{Action: audit.TenancyConsoleLoginSucceeded, Subject: audit.Subject{Kind: "session", ID: session}}, audit.ErrNotPlatform},
+		"an operator inside a clinic": {principal.With(context.Background(), principal.Principal{Kind: principal.Platform, ID: operator, Clinic: clinic}), audit.Entry{Action: audit.TenancyConsoleLoginSucceeded, Subject: audit.Subject{Kind: "session", ID: session}}, audit.ErrNotPlatform},
+		"no principal":                {context.Background(), audit.Entry{Action: audit.TenancyConsoleLoginSucceeded, Subject: audit.Subject{Kind: "session", ID: session}}, audit.ErrNoPrincipal},
+		"a clinic action":             {op, audit.Entry{Action: audit.ViewerOpened}, audit.ErrNotPlatform},
+		"no subject":                  {op, audit.Entry{Action: audit.TenancyClinicSetupRun}, audit.ErrSubjectRequired},
+		"the zero key":                {op, audit.Entry{}, audit.ErrUnknownAction},
+	} {
+		if err := a.RecordPlatform(tc.ctx, nil, tc.entry); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+		}
+	}
+	// The ordinary Record still needs a clinic: a platform entry cannot leak into a clinic's chain.
+	if err := a.Record(op, nil, audit.Entry{Action: audit.TenancyConsoleLoginSucceeded, Subject: audit.Subject{Kind: "session", ID: session}}); !errors.Is(err, audit.ErrNoClinic) {
+		t.Errorf("Record for the operator: err = %v, want ErrNoClinic", err)
+	}
+	if n := len(f.Recorded()); n != 1 {
+		t.Errorf("%d entries kept, want only the first", n)
+	}
+}

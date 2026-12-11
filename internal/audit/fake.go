@@ -38,6 +38,11 @@ func (f *Fake) Record(ctx context.Context, tx db.DBTX, e Entry) error {
 	return f.rec.Record(ctx, tx, e)
 }
 
+// RecordPlatform implements Audit.
+func (f *Fake) RecordPlatform(ctx context.Context, tx db.DBTX, e Entry) error {
+	return f.rec.RecordPlatform(ctx, tx, e)
+}
+
 // RecordDenied implements Audit.
 func (f *Fake) RecordDenied(ctx context.Context, e Entry) error { return f.rec.RecordDenied(ctx, e) }
 

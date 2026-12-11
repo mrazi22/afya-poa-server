@@ -42,6 +42,11 @@ type Store interface {
 	// InsertOwn writes r in a transaction of its own, on its own connection, for the clinic in
 	// r.Clinic, so the entry survives the rollback of the request that caused it.
 	InsertOwn(ctx context.Context, r Row) error
+
+	// InsertPlatform writes r, an entry of the platform's own chain, in the caller's transaction q.
+	// It goes through audit.record_platform, which fixes the clinic, the actor's kind and the
+	// category, so q's role needs no right on the trail.
+	InsertPlatform(ctx context.Context, q db.DBTX, r Row) error
 }
 
 // Hasher makes the keyed hashes stored in place of an IP address and a device string.
