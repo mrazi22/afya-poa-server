@@ -8,6 +8,8 @@ import (
 	"context"
 
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/infisical"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/postgres"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/app"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/ports"
@@ -146,6 +148,58 @@ type Vault = ports.Vault
 // IdentityProvisioner is what Tenancy asks of Identity when creating a clinic: its organisation in the
 // sign-in service and the owner's invitation. It must be safe to call twice for one clinic.
 type IdentityProvisioner = ports.Identity
+
+// What the console's sign-in asks of the world outside Tenancy.
+type (
+	// OIDC is Keycloak's platform realm as the console's sign-in provider.
+	OIDC = ports.OIDC
+	// AuthRequest is what the redirect to Keycloak carries.
+	AuthRequest = ports.AuthRequest
+	// OIDCClaims are what Keycloak vouched for in a verified ID token.
+	OIDCClaims = domain.Claims
+	// Facts writes the console's entries on the platform's own chain of the audit trail.
+	Facts = ports.Facts
+	// Fact is one of the console's actions to record; wiring maps each to a catalogue action.
+	Fact = ports.Fact
+	// Subject is what a fact was done to.
+	Subject = ports.Subject
+	// Hasher makes keyed hashes; the platform's *crypto.KeyedHasher is one.
+	Hasher = app.Hasher
+)
+
+// The facts the console records.
+const (
+	FactConsoleLogin          = ports.FactConsoleLogin
+	FactClinicCreateRequested = ports.FactClinicCreateRequested
+	FactClinicSetupRun        = ports.FactClinicSetupRun
+)
+
+// Operators is who may use the console: the people allowed to operate the platform, listed by their
+// Keycloak subject. Keycloak says who a person is; this list says whether they may.
+type Operators interface {
+	// Add lists a person as an operator. ErrOperatorExists if their account is already listed.
+	Add(ctx context.Context, subject, displayName string) (ids.ID, error)
+	// Enable lets a disabled operator in again.
+	Enable(ctx context.Context, subject string) error
+	// Disable stops an operator at once: their sessions end with it. ErrNotFound if none is listed.
+	Disable(ctx context.Context, subject string) error
+}
+
+// InfisicalConfig says where the clinic keys are kept and how to log in to the secrets store.
+type InfisicalConfig = infisical.Config
+
+// NewInfisicalVault returns the clinic keys' secrets store: Infisical, through its API with Universal
+// Auth. It checks the configuration and does not contact Infisical.
+func NewInfisicalVault(cfg InfisicalConfig) (Vault, error) {
+	v, err := infisical.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// ErrOperatorExists: that Keycloak account is already an operator.
+var ErrOperatorExists = postgres.ErrOperatorExists
 
 // ProvisionRequest is what Identity is given to set a clinic up.
 type ProvisionRequest = ports.ProvisionRequest

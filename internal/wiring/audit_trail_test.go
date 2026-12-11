@@ -470,3 +470,70 @@ func TestThePlatformsOwnEntriesAreOutOfTheAPIRolesReach(t *testing.T) {
 		}
 	})
 }
+
+// TestTheConsoleWritesThePlatformChainThroughOneDoor: audit.record_platform is the console's only
+// way into the trail. It writes the platform's own chain whatever it is asked, and cannot be made to
+// write a clinic's chain, an entry of another actor kind or a clinical category; the console role can
+// neither read the trail nor write it directly, and the API role cannot call the door.
+func TestTheConsoleWritesThePlatformChainThroughOneDoor(t *testing.T) {
+	pool, _ := migratedPool(t)
+	const platform = "00000000-0000-0000-0000-000000000000"
+	operator, session := ids.New(), ids.New()
+	door := `SELECT audit.record_platform($1, 'tenancy.clinic.create_requested', 'ALLOWED', $2, 'operator', 'clinic', $3, NULL, $4, NULL, NULL, NULL, 'FINANCIAL')`
+
+	inRolledBackTx(t, pool, func(ctx context.Context, tx pgx.Tx) {
+		actAs(t, ctx, tx, "console_role", ids.ID{})
+		clinic := ids.New()
+		if _, err := tx.Exec(ctx, door, "PLATFORM", operator.String(), clinic.String(), session.String()); err != nil {
+			t.Fatalf("the console writing a platform entry: %v", err)
+		}
+		security := strings.Replace(door, "'FINANCIAL'", "'SECURITY'", 1)
+		if _, err := tx.Exec(ctx, security, "SECURITY", operator.String(), clinic.String(), session.String()); err != nil {
+			t.Errorf("a SECURITY entry of the platform: %v", err)
+		}
+		for what, args := range map[string][]any{
+			"an ACCESS entry":  {"ACCESS", operator.String(), clinic.String(), session.String()},
+			"a CHANGE entry":   {"CHANGE", operator.String(), clinic.String(), session.String()},
+			"no actor":         {"PLATFORM", nil, clinic.String(), session.String()},
+			"a malformed kind": {"platform", operator.String(), clinic.String(), session.String()},
+		} {
+			if err := try(ctx, tx, door, args...); err == nil {
+				t.Errorf("the door accepted %s", what)
+			}
+		}
+
+		// The console still has no right of its own on the trail.
+		for what, sql := range map[string]string{
+			"reading the trail":          `SELECT count(*) FROM audit.entry`,
+			"inserting a platform entry": `INSERT INTO audit.entry (clinic_id, category, action, outcome, actor_kind, actor_id, retention) VALUES ('` + platform + `', 'PLATFORM', 'x', 'ALLOWED', 'PLATFORM', gen_random_uuid(), 'FINANCIAL')`,
+			"calling the hash":           `SELECT audit.hash_row(1, now(), NULL, 'a', 'b', 'c', 'd', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'f')`,
+		} {
+			if err := try(ctx, tx, sql); pgCode(err) != insufficientPrivilege {
+				t.Errorf("console_role %s: err = %v, want permission denied", what, err)
+			}
+		}
+
+		// What the door wrote is in the platform's chain, as the PLATFORM actor, and nowhere else.
+		if _, err := tx.Exec(ctx, `RESET ROLE`); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		var kind, hashOK string
+		if err := tx.QueryRow(ctx, `SELECT count(*), min(actor_kind), (count(*) FILTER (WHERE row_hash IS NOT NULL))::text
+		                              FROM audit.entry WHERE actor_id = $1`, operator.String()).Scan(&n, &kind, &hashOK); err != nil {
+			t.Fatal(err)
+		}
+		if n != 2 || kind != "PLATFORM" || hashOK != "2" {
+			t.Errorf("the door wrote %d entries of kind %q with %s hashes, want 2 PLATFORM entries with hashes", n, kind, hashOK)
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM audit.entry WHERE actor_id = $1 AND clinic_id <> $2`, operator.String(), platform).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%d entries outside the platform's chain (err %v)", n, err)
+		}
+
+		// The API role cannot call it, in or out of a clinic.
+		actAs(t, ctx, tx, "app_role", ids.New())
+		if err := try(ctx, tx, door, "PLATFORM", operator.String(), clinic.String(), session.String()); pgCode(err) != insufficientPrivilege {
+			t.Errorf("app_role calling the door: err = %v, want permission denied", err)
+		}
+	})
+}

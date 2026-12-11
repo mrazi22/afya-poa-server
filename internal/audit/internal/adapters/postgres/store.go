@@ -59,6 +59,22 @@ func (s *Store) Insert(ctx context.Context, q db.DBTX, r ports.Row, bestEffort b
 	return nil
 }
 
+// insertPlatform is the console's door: the function fixes the clinic (the nil uuid), the actor's kind
+// and the category's family, so the console role needs no right on the table.
+const insertPlatform = `SELECT audit.record_platform($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+
+// InsertPlatform implements ports.Store.
+func (s *Store) InsertPlatform(ctx context.Context, q db.DBTX, r ports.Row) error {
+	_, err := q.Exec(ctx, insertPlatform,
+		string(r.Category), r.Action, string(r.Outcome), nullID(r.ActorID), nullText(r.ActorRole),
+		nullText(r.SubjectKind), nullID(r.SubjectID), nullID(r.RequestID), nullID(r.SessionID),
+		nullBytes(r.IPHash), nullBytes(r.UAHash), nullText(r.Reason), string(r.Retention))
+	if err != nil {
+		return describe(err)
+	}
+	return nil
+}
+
 // InsertOwn implements ports.Store. It opens a transaction of its own for the entry's clinic, so the
 // entry commits whatever becomes of the request.
 func (s *Store) InsertOwn(ctx context.Context, r ports.Row) error {

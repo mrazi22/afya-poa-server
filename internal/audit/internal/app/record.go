@@ -19,7 +19,10 @@ import (
 var (
 	ErrNoPrincipal  = errors.New("audit: the context has no verified principal, so there is nobody to record")
 	ErrBadPrincipal = errors.New("audit: the principal in the context is incomplete")
-	ErrNoClinic     = errors.New("audit: the principal has no clinic; entries of the platform operator are written by the console process, which does not exist yet")
+	ErrNoClinic     = errors.New("audit: the principal has no clinic; the platform operator's own entries are written with RecordPlatform")
+	// ErrNotPlatform is returned by RecordPlatform for a principal that is not the platform operator,
+	// and by Record for an action of the platform's chain.
+	ErrNotPlatform = errors.New("audit: only the platform operator, outside any clinic, writes the platform's own entries")
 )
 
 var roleFormat = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
@@ -40,7 +43,7 @@ type Recorder struct {
 // SECURITY entries are best effort: if the write fails it is logged and nil is returned, and tx
 // stays usable. Every other category fails closed.
 func (r *Recorder) Record(ctx context.Context, tx db.DBTX, e domain.Entry) error {
-	row, def, err := r.build(ctx, e, domain.Allowed)
+	row, def, err := r.build(ctx, e, domain.Allowed, false)
 	if err != nil {
 		return err
 	}
@@ -53,11 +56,31 @@ func (r *Recorder) Record(ctx context.Context, tx db.DBTX, e domain.Entry) error
 	return nil
 }
 
+// RecordPlatform writes an entry of the platform's own chain in tx, the console's transaction of the
+// action it describes. The principal must be the platform operator with an id and no clinic, and the
+// action must be of the PLATFORM or SECURITY category. Entries of these categories are never
+// best effort here: the console's action fails when its entry cannot be written, as the design says
+// for PLATFORM entries.
+func (r *Recorder) RecordPlatform(ctx context.Context, tx db.DBTX, e domain.Entry) error {
+	def, ok := r.Catalogue.Lookup(e.Action)
+	if !ok {
+		return domain.ErrUnknownAction
+	}
+	if def.Category != domain.Platform && def.Category != domain.Security {
+		return fmt.Errorf("%w: %s is a %s action", ErrNotPlatform, e.Action, def.Category)
+	}
+	row, _, err := r.build(ctx, e, domain.Allowed, true)
+	if err != nil {
+		return err
+	}
+	return r.Store.InsertPlatform(ctx, tx, row)
+}
+
 // RecordDenied writes a DENIED entry on its own connection and transaction, for a request that is
 // being refused and rolled back: the refusal must stay on record even though the request's own
 // transaction does not. It still writes in the principal's clinic.
 func (r *Recorder) RecordDenied(ctx context.Context, e domain.Entry) error {
-	row, def, err := r.build(ctx, e, domain.Denied)
+	row, def, err := r.build(ctx, e, domain.Denied, false)
 	if err != nil {
 		return err
 	}
@@ -72,7 +95,7 @@ func (r *Recorder) RecordDenied(ctx context.Context, e domain.Entry) error {
 }
 
 // build checks the entry against the catalogue and the principal and turns it into a row.
-func (r *Recorder) build(ctx context.Context, e domain.Entry, outcome domain.Outcome) (ports.Row, domain.Def, error) {
+func (r *Recorder) build(ctx context.Context, e domain.Entry, outcome domain.Outcome, platform bool) (ports.Row, domain.Def, error) {
 	def, ok := r.Catalogue.Lookup(e.Action)
 	if !ok {
 		return ports.Row{}, domain.Def{}, domain.ErrUnknownAction
@@ -85,7 +108,14 @@ func (r *Recorder) build(ctx context.Context, e domain.Entry, outcome domain.Out
 	if !ok {
 		return ports.Row{}, domain.Def{}, ErrNoPrincipal
 	}
-	if err := checkPrincipal(p); err != nil {
+	if platform {
+		if p.Kind != principal.Platform || !p.Clinic.IsZero() {
+			return ports.Row{}, domain.Def{}, ErrNotPlatform
+		}
+		if p.ID.IsZero() || (p.Role != "" && !roleFormat.MatchString(p.Role)) {
+			return ports.Row{}, domain.Def{}, fmt.Errorf("%w: the operator needs an id and a short lowercase role", ErrBadPrincipal)
+		}
+	} else if err := checkPrincipal(p); err != nil {
 		return ports.Row{}, domain.Def{}, err
 	}
 

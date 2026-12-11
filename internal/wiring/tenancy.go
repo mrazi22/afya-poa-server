@@ -3,12 +3,15 @@ package wiring
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
+	"github.com/mrazi22/afya-poa-server/internal/audit"
 	"github.com/mrazi22/afya-poa-server/internal/identity"
 	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
 	"github.com/mrazi22/afya-poa-server/internal/platform/crypto"
+	"github.com/mrazi22/afya-poa-server/internal/platform/db"
 	"github.com/mrazi22/afya-poa-server/internal/platform/httpx"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy"
@@ -24,9 +27,10 @@ type TenancyDeps struct {
 	// that invented keys would be a hole; one that says no is only a missing feature.
 	Vault tenancy.Vault
 	API   *tenancy.APIDeps
-	// Console turns on creating clinics. Its Identity may be nil until Identity can set a clinic up
-	// (Identity S2): a stand-in then fails that step, so a clinic stops there, PENDING_SETUP, and its
-	// setup can be run again once Identity exists.
+	// Console turns on creating clinics. Its Identity may be nil: a stand-in then fails that step, so a
+	// clinic stops there, PENDING_SETUP, and its setup can be run again once something can do it. The
+	// console process has no such thing yet, because its database role may not touch Identity's
+	// tables (ADR 0010).
 	Console *tenancy.ConsoleDeps
 }
 
@@ -58,7 +62,7 @@ func (noVault) Get(context.Context, ids.ID, int) ([]byte, error) {
 type noIdentityProvisioning struct{}
 
 func (noIdentityProvisioning) ProvisionClinic(context.Context, tenancy.ProvisionRequest) error {
-	return errors.New("Identity cannot set a clinic up yet (Identity S2)")
+	return errors.New("this process has no way to set a clinic up in Identity: the console's database role may not touch Identity's tables (ADR 0010)")
 }
 
 // TenancyClinics answers Identity's question about a clinic from Tenancy: patients may sign in at an
@@ -155,6 +159,60 @@ func (k clinicKeys) Current(ctx context.Context, clinic ids.ID) (int, []byte, er
 func (k clinicKeys) Version(ctx context.Context, clinic ids.ID, version int) ([]byte, error) {
 	key, err := k.t.KeyVersion(ctx, clinic, version)
 	return key.Material, err
+}
+
+// ConsoleOIDC is Keycloak's platform realm as the console's sign-in provider. It is the same adapter
+// Identity uses for staff, pointed at the platform's realm and client, with the claims turned into
+// Tenancy's: the operator needs a subject, a name, a second factor and when it was given.
+func ConsoleOIDC(o identity.OIDC) tenancy.OIDC { return consoleOIDC{o} }
+
+type consoleOIDC struct{ o identity.OIDC }
+
+func (c consoleOIDC) AuthURL(a tenancy.AuthRequest) string {
+	return c.o.AuthURL(identity.AuthRequest{State: a.State, Nonce: a.Nonce, Challenge: a.Challenge})
+}
+
+func (c consoleOIDC) Exchange(ctx context.Context, code, verifier, nonce string) (tenancy.OIDCClaims, error) {
+	cl, err := c.o.Exchange(ctx, code, verifier, nonce)
+	if err != nil {
+		return tenancy.OIDCClaims{}, err
+	}
+	return tenancy.OIDCClaims{Subject: cl.Subject, Name: cl.Name, AuthTime: cl.AuthTime, MFA: cl.MFA}, nil
+}
+
+func (c consoleOIDC) EndSessionURL(postLogout string) string { return c.o.EndSessionURL(postLogout) }
+
+// ConsoleFacts writes the console's entries on the platform's own chain of the audit trail. Each
+// fact the console records is one catalogue action; a fact with none is an error, so a new fact
+// cannot be recorded as nothing.
+func ConsoleFacts(a audit.Audit) tenancy.Facts { return consoleFacts{a} }
+
+var consoleActions = map[tenancy.Fact]audit.ActionKey{
+	tenancy.FactConsoleLogin:          audit.TenancyConsoleLoginSucceeded,
+	tenancy.FactClinicCreateRequested: audit.TenancyClinicCreateRequested,
+	tenancy.FactClinicSetupRun:        audit.TenancyClinicSetupRun,
+}
+
+type consoleFacts struct{ a audit.Audit }
+
+func (c consoleFacts) RecordPlatform(ctx context.Context, tx db.DBTX, f tenancy.Fact, s tenancy.Subject) error {
+	action, ok := consoleActions[f]
+	if !ok {
+		return fmt.Errorf("wiring: the console fact %q has no audit action", f)
+	}
+	return c.a.RecordPlatform(ctx, tx, audit.Entry{Action: action, Subject: audit.Subject{Kind: s.Kind, ID: s.ID}})
+}
+
+// ConsoleHandler is the console process's HTTP handler: the tenancy module's console routes behind
+// the shared middleware, and /healthz. The console and the API are different processes and serve
+// different routes; neither serves the other's.
+func ConsoleHandler(log *slog.Logger, t *tenancy.Module) http.Handler {
+	health := http.NewServeMux()
+	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	return httpx.Handler(log, health, t.ConsoleRoutes()...)
 }
 
 // Routed is a module that serves HTTP routes: tenancy.Module and identity.Module both are.

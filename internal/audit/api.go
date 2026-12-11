@@ -37,6 +37,12 @@ type Audit interface {
 	// clinic than the transaction's is refused by the database.
 	Record(ctx context.Context, tx db.DBTX, e Entry) error
 
+	// RecordPlatform writes an entry of the platform's own chain in tx, the console's transaction of
+	// the action it describes. The context's principal must be the platform operator (an id, no
+	// clinic) and the action of the PLATFORM or SECURITY category; anything else is ErrNotPlatform.
+	// It fails closed: if the entry cannot be written, the console's action does not happen.
+	RecordPlatform(ctx context.Context, tx db.DBTX, e Entry) error
+
 	// RecordDenied writes a DENIED entry on its own connection, in its own transaction, for a request
 	// that is being refused and rolled back: the refusal stays on record although the request's
 	// transaction does not.
@@ -57,6 +63,7 @@ var (
 	ErrSubjectNotAllowed  = domain.ErrSubjectNotAllowed
 	ErrSectionNotAllowed  = domain.ErrSectionNotAllowed
 
+	ErrNotPlatform  = app.ErrNotPlatform
 	ErrNoPrincipal  = app.ErrNoPrincipal
 	ErrBadPrincipal = app.ErrBadPrincipal
 	ErrNoClinic     = app.ErrNoClinic

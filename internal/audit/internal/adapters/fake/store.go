@@ -15,6 +15,7 @@ type Written struct {
 	Row        ports.Row
 	Own        bool // written on its own connection (RecordDenied), not in the caller's transaction
 	BestEffort bool // written under a savepoint, so a failure leaves the caller's transaction usable
+	Platform   bool // written to the platform's own chain
 }
 
 // Store remembers every write. The zero value is ready to use.
@@ -41,6 +42,11 @@ func (s *Store) Insert(_ context.Context, _ db.DBTX, r ports.Row, bestEffort boo
 // InsertOwn implements ports.Store.
 func (s *Store) InsertOwn(_ context.Context, r ports.Row) error {
 	return s.add(Written{Row: r, Own: true})
+}
+
+// InsertPlatform implements ports.Store.
+func (s *Store) InsertPlatform(_ context.Context, _ db.DBTX, r ports.Row) error {
+	return s.add(Written{Row: r, Platform: true})
 }
 
 func (s *Store) add(w Written) error {

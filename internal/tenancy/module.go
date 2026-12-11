@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
 	"github.com/mrazi22/afya-poa-server/internal/platform/httpx"
+	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/platform/outbox"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/postgres"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/app"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
 	tenancyhttp "github.com/mrazi22/afya-poa-server/internal/tenancy/internal/http"
 )
 
@@ -45,6 +48,23 @@ type APIDeps struct {
 type ConsoleDeps struct {
 	Pool     *pgxpool.Pool
 	Identity IdentityProvisioner
+	// SignIn turns on the operator's sign-in, the clinic list and the health counts. Without it the
+	// side can create clinics from Go but has no routes and no way for a person to use them.
+	SignIn *SignInDeps
+}
+
+// SignInDeps is what the console's sign-in needs. Every field is required: a console that could not
+// check a token, hash a cookie, write its audit entries or tell the browser where it is must not start.
+type SignInDeps struct {
+	// OIDC is Keycloak's platform realm as a sign-in provider.
+	OIDC OIDC
+	// Facts writes the console's entries on the platform's own chain of the audit trail.
+	Facts Facts
+	// Hasher makes the keyed hashes that stand in for cookies and states.
+	Hasher Hasher
+	// WebBase is the console web app's address, https with no path (http for localhost): where the
+	// browser goes after sign-in and the only Origin that may change anything.
+	WebBase string
 }
 
 // ErrNotConfigured is what a side of the module that this process did not build answers.
@@ -58,6 +78,10 @@ type Module struct {
 	routes   []httpx.Route
 	tenancy  Tenancy
 	platform Platform
+
+	console       *app.Console
+	consoleRoutes []httpx.Route
+	operators     Operators
 }
 
 // New returns the module.
@@ -68,7 +92,7 @@ func New(d Deps) (*Module, error) {
 	if d.Clock == nil {
 		d.Clock = clock.System{}
 	}
-	m := &Module{tenancy: off{}, platform: off{}}
+	m := &Module{tenancy: off{}, platform: off{}, operators: off{}}
 
 	if d.API != nil {
 		if d.API.Pool == nil {
@@ -99,8 +123,38 @@ func New(d Deps) (*Module, error) {
 			return nil, err
 		}
 		m.prov, m.platform = prov, writeSide{prov}
+		// Who may use the console is kept and changed with the console's pool alone, so it can be
+		// managed from the command line before any sign-in exists.
+		m.operators = operatorAdmin{store: &postgres.ConsoleAuth{Pool: d.Console.Pool}, clock: d.Clock}
+
+		if d.Console.SignIn != nil {
+			if err := m.buildConsole(d, prov); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return m, nil
+}
+
+func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
+	si := d.Console.SignIn
+	if si.OIDC == nil || si.Facts == nil || si.Hasher == nil || si.WebBase == "" {
+		return errors.New("tenancy: SignInDeps needs an OIDC, Facts, Hasher and WebBase")
+	}
+	auth := &postgres.ConsoleAuth{Pool: d.Console.Pool}
+	c, err := app.NewConsole(&app.Console{
+		Store: auth, Reader: &postgres.ConsoleReads{Pool: d.Console.Pool}, OIDC: si.OIDC, Facts: si.Facts,
+		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Clock: d.Clock, Log: d.Log,
+	})
+	if err != nil {
+		return err
+	}
+	routes, err := tenancyhttp.ConsoleRoutes(c, tenancyhttp.ConsoleConfig{WebBase: si.WebBase, Log: d.Log})
+	if err != nil {
+		return err
+	}
+	m.console, m.consoleRoutes = c, routes
+	return nil
 }
 
 // Tenancy returns what other modules call. It answers ErrNotConfigured when the process did not set API.
@@ -111,6 +165,15 @@ func (m *Module) Platform() Platform { return m.platform }
 
 // Routes returns the module's HTTP routes for wiring to mount: today the public entry page.
 func (m *Module) Routes() []httpx.Route { return m.routes }
+
+// ConsoleRoutes returns the console's routes: sign-in, the operator, the clinic list and view,
+// creating a clinic and the health counts. They are the console process's, never the API's; the module
+// has none unless Deps.Console.SignIn was given.
+func (m *Module) ConsoleRoutes() []httpx.Route { return m.consoleRoutes }
+
+// Operators returns who may use the console. It answers ErrNotConfigured when the process did not
+// build the console's side.
+func (m *Module) Operators() Operators { return m.operators }
 
 type readSide struct{ r *app.Registry }
 
@@ -169,4 +232,46 @@ func (off) Provision(context.Context, ClinicID) (Provisioning, error) {
 }
 func (off) ProvisioningStatus(context.Context, ClinicID) (Provisioning, error) {
 	return Provisioning{}, ErrNotConfigured
+}
+
+type operatorAdmin struct {
+	store *postgres.ConsoleAuth
+	clock clock.Clock
+}
+
+func (o operatorAdmin) Add(ctx context.Context, subject, name string) (ids.ID, error) {
+	return addOperator(ctx, o.store, o.clock.Now(), subject, name)
+}
+func (o operatorAdmin) Enable(ctx context.Context, subject string) error {
+	return setOperator(ctx, o.store, o.clock.Now(), subject, domain.OperatorActive)
+}
+func (o operatorAdmin) Disable(ctx context.Context, subject string) error {
+	return setOperator(ctx, o.store, o.clock.Now(), subject, domain.OperatorDisabled)
+}
+func (off) Add(context.Context, string, string) (ids.ID, error) { return ids.ID{}, ErrNotConfigured }
+func (off) Enable(context.Context, string) error                { return ErrNotConfigured }
+func (off) Disable(context.Context, string) error               { return ErrNotConfigured }
+
+func addOperator(ctx context.Context, s *postgres.ConsoleAuth, now time.Time, subject, name string) (ids.ID, error) {
+	subject = strings.TrimSpace(subject)
+	name = domain.CleanName(name)
+	if subject == "" || len(subject) > 255 || name == "" {
+		return ids.ID{}, domain.ErrInvalid
+	}
+	op := domain.Operator{ID: ids.New(), Subject: subject, DisplayName: name, Status: domain.OperatorActive, CreatedAt: now}
+	if err := s.AddOperator(ctx, op); err != nil {
+		return ids.ID{}, err
+	}
+	return op.ID, nil
+}
+
+func setOperator(ctx context.Context, s *postgres.ConsoleAuth, now time.Time, subject string, st domain.OperatorStatus) error {
+	found, err := s.SetOperatorStatus(ctx, strings.TrimSpace(subject), st, now)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrNotFound
+	}
+	return nil
 }
