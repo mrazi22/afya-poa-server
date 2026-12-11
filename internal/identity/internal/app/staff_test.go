@@ -817,3 +817,36 @@ func TestStaffSignInIsNotBuiltWithoutItsNeighbours(t *testing.T) {
 		t.Errorf("localhost over http: %v", err)
 	}
 }
+
+func TestSigningInAgainAtOnlyOneClinicEntersItAndIsOnItsTrail(t *testing.T) {
+	r := newStaffRig(t)
+	r.owner("owner@mercy.example")
+	before := r.audit.Count(ports.FactStaffLoginSucceeded)
+	in, err := r.signIn(r.claims("sub-owner@mercy.example", "owner@mercy.example"), app.BeginLogin{})
+	if err != nil || in.NeedsClinic {
+		t.Fatalf("sign-in = %+v, %v", in, err)
+	}
+	if got := r.audit.Count(ports.FactStaffLoginSucceeded); got != before+1 {
+		t.Errorf("sign-ins on the trail: %d, want %d", got, before+1)
+	}
+	last := r.audit.Rows()[len(r.audit.Rows())-1]
+	if last.Fact != ports.FactStaffLoginSucceeded || last.Clinic != r.clinic || last.ActorKind != principal.Staff || last.Session.IsZero() {
+		t.Errorf("the entry = %+v", last)
+	}
+	if _, view, err := r.auth(in.Cookie, app.UserAction); err != nil || view.Active != r.clinic {
+		t.Errorf("view = %+v, %v", view, err)
+	}
+
+	// A sealed clinic is open to its owner only: a person who is not one is left to choose, and nothing
+	// is recorded for a clinic they did not enter.
+	tm := newTeam(t)
+	tm.r.clinics.Set(tm.r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true, OwnerOnly: true})
+	n := tm.r.audit.Count(ports.FactStaffLoginSucceeded)
+	in, err = tm.r.signIn(tm.r.claims("sub-nurse@mercy.example", "nurse@mercy.example"), app.BeginLogin{})
+	if err != nil || !in.NeedsClinic {
+		t.Errorf("a nurse at a sealed clinic: %+v, %v", in, err)
+	}
+	if tm.r.audit.Count(ports.FactStaffLoginSucceeded) != n {
+		t.Error("a sign-in that entered no clinic is on a clinic's trail")
+	}
+}

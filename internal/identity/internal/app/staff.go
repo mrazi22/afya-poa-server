@@ -254,6 +254,8 @@ func (s *Staff) FinishLogin(ctx context.Context, in Callback) (StaffSignedIn, er
 
 	var out StaffSignedIn
 	var refusal error
+	var solo ids.ID
+	var who principal.Principal
 	err = s.Store.InTx(ctx, login.InviteClinic, func(tx ports.StaffTx) error {
 		user, exists, err := tx.UserBySubject(ctx, claims.Subject)
 		if err != nil {
@@ -284,13 +286,15 @@ func (s *Staff) FinishLogin(ctx context.Context, in Callback) (StaffSignedIn, er
 			return err
 		}
 		if active.IsZero() {
-			// A person at exactly one clinic starts there; at several they choose (ID8).
+			// A person at exactly one clinic starts there; at several they choose (ID8). The clinic is
+			// entered after this transaction, which has none: its trail entry needs a transaction of
+			// that clinic.
 			clinics, err := tx.ClinicsOf(ctx, user.ID)
 			if err != nil {
 				return err
 			}
 			if len(clinics) == 1 {
-				active = clinics[0].Clinic
+				solo = clinics[0].Clinic
 			}
 		}
 		sess := domain.NewStaffSession(ids.New(), user.ID, s.Secrets.HashStaffToken(cookie), now, claims.AuthTime, claims.MFA)
@@ -307,6 +311,7 @@ func (s *Staff) FinishLogin(ctx context.Context, in Callback) (StaffSignedIn, er
 			}
 		}
 		out = StaffSignedIn{Cookie: cookie, ExpiresAt: sess.ExpiresAt, ReturnTo: login.ReturnTo, NeedsClinic: active.IsZero()}
+		who = principal.Principal{Kind: principal.Staff, ID: user.ID, SessionID: sess.ID}
 		return nil
 	})
 	if err != nil {
@@ -314,6 +319,18 @@ func (s *Staff) FinishLogin(ctx context.Context, in Callback) (StaffSignedIn, er
 	}
 	if refusal != nil {
 		return StaffSignedIn{}, refusal
+	}
+	if !solo.IsZero() {
+		// Entering the person's one clinic is a choice like any other: it checks the clinic can be
+		// worked in and writes the entry. A clinic that cannot be (sealed, and they are not its owner)
+		// leaves them to choose; any other failure is a failed sign-in, and the cookie is never sent.
+		switch err := s.ChooseClinic(principal.With(ctx, who), solo); {
+		case err == nil:
+			out.NeedsClinic = false
+		case errors.Is(err, ErrClinicClosed), errors.Is(err, ErrNotMember):
+		default:
+			return StaffSignedIn{}, err
+		}
 	}
 	return out, nil
 }

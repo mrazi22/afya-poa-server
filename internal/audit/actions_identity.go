@@ -80,7 +80,8 @@ var (
 
 	// IdentityStaffLoginFailed: a sign-in that Keycloak accepted was refused here (no account, no
 	// second factor, a bad invitation, a deactivated person). The reason is a fixed word; the person
-	// is not named, because they may not be anyone Identity knows.
+	// is not named, because they may not be anyone Identity knows. Defined for S2 but not written
+	// yet (ADR 0009).
 	IdentityStaffLoginFailed = define("identity", "staff.login.failed", domain.Def{
 		Category: domain.Security, Retention: domain.RetainSecurity, Reason: domain.ReasonRequired,
 	})
@@ -93,8 +94,9 @@ var (
 		Subjects: []string{"user"}, SubjectRequired: true,
 	})
 
-	// IdentityStaffInvited: an owner or admin invited someone to the clinic, or Tenancy invited the
-	// owner when it created the clinic. The subject is the invitation.
+	// IdentityStaffInvited: an owner or admin invited someone to the clinic. The subject is the
+	// invitation. (The owner's own invitation, sent when Tenancy creates the clinic, is not recorded
+	// yet: the trail's write path for the platform is Tenancy S2's.)
 	IdentityStaffInvited = define("identity", "staff.invited", domain.Def{
 		Category: domain.Admin, Retention: domain.RetainClinical,
 		Subjects: []string{"invitation"}, SubjectRequired: true,

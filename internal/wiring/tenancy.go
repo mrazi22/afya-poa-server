@@ -82,6 +82,65 @@ func (c tenancyClinics) SignInPolicy(ctx context.Context, clinic ids.ID) (identi
 	return identity.ClinicPolicy{SignInOpen: access.SignIn, Budget: identity.DefaultCodeBudget}, nil
 }
 
+// TenancyStaffClinics answers Identity's questions about a clinic for staff from Tenancy. A deleted
+// clinic, or one Tenancy has never heard of, is closed: nobody works there. A clinic that is sealed
+// (archived) is open to its owner only. Staff sign-in continues in every other mode, WIND_DOWN and
+// READ_ONLY included, because the people who run a clinic that is winding down still need to get in
+// (design 4.3). Any other failure is returned, so an outage is never read as "closed".
+func TenancyStaffClinics(t tenancy.Tenancy) identity.StaffClinics { return tenancyStaffClinics{t} }
+
+type tenancyStaffClinics struct{ t tenancy.Tenancy }
+
+func (c tenancyStaffClinics) StaffClinic(ctx context.Context, clinic ids.ID) (identity.StaffClinic, error) {
+	p, err := c.t.Profile(ctx, clinic)
+	if errors.Is(err, tenancy.ErrNotFound) {
+		return identity.StaffClinic{}, nil
+	}
+	if err != nil {
+		return identity.StaffClinic{}, err
+	}
+	mode, err := c.t.Mode(ctx, clinic)
+	if errors.Is(err, tenancy.ErrNotFound) {
+		return identity.StaffClinic{}, nil
+	}
+	if err != nil {
+		return identity.StaffClinic{}, err
+	}
+	name := p.DisplayName
+	if name == "" {
+		name = p.LegalName
+	}
+	return identity.StaffClinic{Slug: p.Slug, Name: name, Open: true, OwnerOnly: mode == tenancy.ModeSealed}, nil
+}
+
+func (c tenancyStaffClinics) BySlug(ctx context.Context, slug string) (ids.ID, bool, error) {
+	r, err := c.t.ResolveSlug(ctx, slug)
+	if errors.Is(err, tenancy.ErrNotFound) {
+		return ids.ID{}, false, nil
+	}
+	if err != nil {
+		return ids.ID{}, false, err
+	}
+	return r.ID, true, nil
+}
+
+// IdentityProvisioner is what Tenancy calls to set a clinic up on the Identity side.
+func IdentityProvisioner(p identity.ClinicProvisioner) tenancy.IdentityProvisioner {
+	return identityProvisioner{p}
+}
+
+type identityProvisioner struct{ p identity.ClinicProvisioner }
+
+func (i identityProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) error {
+	return i.p.ProvisionClinic(ctx, identity.ProvisionRequest{Clinic: r.Clinic, Slug: r.Slug, DisplayName: r.DisplayName, OwnerEmail: r.OwnerEmail})
+}
+
+// PlatformSealer seals what belongs to a person (a staff member's address) with the platform's own
+// key, held by the process, and not with any clinic's.
+func PlatformSealer(keys crypto.KeySource) identity.PersonSealer {
+	return crypto.PersonSealer{Keys: keys}
+}
+
 // ClinicSealer seals and opens a clinic's small secrets (a patient's phone number) with that clinic's
 // own key from the secrets store. It is Identity's Sealer.
 func ClinicSealer(t tenancy.Tenancy) identity.Sealer { return crypto.Sealer{Keys: clinicKeys{t}} }
@@ -98,13 +157,20 @@ func (k clinicKeys) Version(ctx context.Context, clinic ids.ID, version int) ([]
 	return key.Material, err
 }
 
+// Routed is a module that serves HTTP routes: tenancy.Module and identity.Module both are.
+type Routed interface{ Routes() []httpx.Route }
+
 // APIHandler is the API's HTTP handler: every loaded module's routes behind the shared middleware,
 // and /healthz. It is the one place that says which routes the API process serves.
-func APIHandler(log *slog.Logger, t *tenancy.Module) http.Handler {
+func APIHandler(log *slog.Logger, mods ...Routed) http.Handler {
 	health := http.NewServeMux()
 	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	return httpx.Handler(log, health, t.Routes()...)
+	var routes []httpx.Route
+	for _, m := range mods {
+		routes = append(routes, m.Routes()...)
+	}
+	return httpx.Handler(log, health, routes...)
 }

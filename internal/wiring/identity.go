@@ -39,6 +39,18 @@ type IdentityDeps struct {
 	Sealer    identity.Sealer
 	Clinics   identity.Clinics
 	Bookings  identity.Bookings
+
+	// Staff sign-in is turned on by giving WebBase and OIDC (and needs the Pool and Hasher above):
+	// one without the others is a mistake and stops the build, because a process that half-serves
+	// staff sign-in would fail at the first request. The neighbours below are nil until their module
+	// exists, and nil means a stand-in that refuses (no invitation is sent without Messaging, no
+	// clinic can be worked in without Tenancy, no address is sealed without the platform key).
+	WebBase      string
+	OIDC         identity.OIDC
+	Directory    identity.Directory
+	StaffMailer  identity.StaffMailer
+	StaffClinics identity.StaffClinics
+	People       identity.PersonSealer
 }
 
 // Identity builds the identity module with its real adapters.
@@ -69,6 +81,31 @@ func Identity(d IdentityDeps) (*identity.Module, error) {
 		deps.Patients = &p
 	case d.Pool != nil || d.Hasher != nil:
 		return nil, errors.New("wiring: patient sign-in needs both a Pool and a Hasher, and only one was given")
+	}
+	if d.WebBase != "" || d.OIDC != nil {
+		if d.Pool == nil || d.Hasher == nil || d.WebBase == "" || d.OIDC == nil {
+			return nil, errors.New("wiring: staff sign-in needs a Pool, a Hasher, a WebBase and an OIDC together")
+		}
+		st := identity.StaffDeps{
+			Pool: d.Pool, Hasher: d.Hasher, OIDC: d.OIDC, Directory: d.Directory, Mailer: d.StaffMailer,
+			Clinics: d.StaffClinics, Sealer: d.Sealer, People: d.People, Facts: auditFacts{audit: d.Audit}, WebBase: d.WebBase,
+		}
+		if st.Directory == nil {
+			st.Directory = noDirectory{}
+		}
+		if st.Mailer == nil {
+			st.Mailer = noStaffMailer{}
+		}
+		if st.Clinics == nil {
+			st.Clinics = noStaffClinics{}
+		}
+		if st.Sealer == nil {
+			st.Sealer = noClinicKeys{}
+		}
+		if st.People == nil {
+			st.People = noPeople{}
+		}
+		deps.Staff = &st
 	}
 	return identity.New(deps)
 }
@@ -144,3 +181,31 @@ type noBookings struct{}
 func (noBookings) HasBooking(context.Context, ids.ID, identity.Phone) (bool, error) {
 	return false, errNotBuilt
 }
+
+type noDirectory struct{}
+
+func (noDirectory) EnsureOrganisation(context.Context, ids.ID, string, string) error {
+	return errNotBuilt
+}
+func (noDirectory) SetEnabled(context.Context, string, bool) error { return errNotBuilt }
+
+type noStaffMailer struct{}
+
+func (noStaffMailer) SendInvitation(context.Context, identity.InvitationMessage) error {
+	return errNotBuilt
+}
+
+// noStaffClinics treats every clinic as closed: nobody can work anywhere until Tenancy answers.
+type noStaffClinics struct{}
+
+func (noStaffClinics) StaffClinic(context.Context, ids.ID) (identity.StaffClinic, error) {
+	return identity.StaffClinic{}, nil
+}
+func (noStaffClinics) BySlug(context.Context, string) (ids.ID, bool, error) {
+	return ids.ID{}, false, nil
+}
+
+type noPeople struct{}
+
+func (noPeople) Seal(context.Context, []byte) ([]byte, error) { return nil, errNotBuilt }
+func (noPeople) Open(context.Context, []byte) ([]byte, error) { return nil, errNotBuilt }
