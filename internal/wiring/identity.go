@@ -92,6 +92,14 @@ var factActions = map[identity.Fact]audit.ActionKey{
 	identity.FactLoginFailed:    audit.IdentityLoginFailed,
 	identity.FactSessionRevoked: audit.IdentitySessionRevoked,
 	identity.FactRateLimitTrip:  audit.IdentityRateLimitTripped,
+
+	identity.FactStaffLoginSucceeded: audit.IdentityStaffLoginSucceeded,
+	identity.FactStaffLoginFailed:    audit.IdentityStaffLoginFailed,
+	identity.FactStaffSessionRevoked: audit.IdentityStaffSessionRevoked,
+	identity.FactStaffInvited:        audit.IdentityStaffInvited,
+	identity.FactStaffJoined:         audit.IdentityStaffJoined,
+	identity.FactStaffRolesChanged:   audit.IdentityStaffRolesChanged,
+	identity.FactStaffRemoved:        audit.IdentityStaffRemoved,
 }
 
 // auditFacts satisfies identity.FactRecorder with the audit module.

@@ -455,8 +455,9 @@ func TestTheAPIRoleMayOnlyChangeTheColumnsSignInChanges(t *testing.T) {
 		"change an outbox event":    `UPDATE identity.outbox SET type = 'x.y'`,
 		"read the outbox":           `SELECT * FROM identity.outbox`,
 		"delete from the outbox":    `DELETE FROM identity.outbox`,
-		"write to the staff table":  `INSERT INTO identity.staff_user (id, keycloak_sub, email_hash, email_enc, display_name, status) VALUES (gen_random_uuid(), 'x', '\x00', '\x00', 'x', 'ACTIVE')`,
-		"write to the membership":   `INSERT INTO identity.membership (user_id, clinic_id, role) VALUES (gen_random_uuid(), gen_random_uuid(), 'OWNER')`,
+		"delete a staff member":     `DELETE FROM identity.staff_user`,
+		"delete a membership":       `DELETE FROM identity.membership`,
+		"delete an invitation":      `DELETE FROM identity.invitation`,
 	} {
 		if sql == "" {
 			continue

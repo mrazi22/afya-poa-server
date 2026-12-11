@@ -113,3 +113,18 @@ func (s Secrets) RateKey(scope domain.Scope, key string) []byte {
 func Equal(a, b []byte) bool {
 	return len(a) > 0 && len(b) > 0 && subtle.ConstantTimeCompare(a, b) == 1
 }
+
+// The purposes of staff sign-in's hashes, apart from the patient ones above so a cookie or a state
+// from one can never match a row of the other.
+const (
+	PurposeStaffSession = "identity.staff.session"
+	PurposeStaffState   = "identity.staff.state"
+)
+
+// HashStaffToken hashes a staff cookie value for lookup.
+func (s Secrets) HashStaffToken(token string) []byte {
+	return s.Hasher.Hash(PurposeStaffSession, token)
+}
+
+// HashStaffState hashes the state of a sign-in in flight for lookup.
+func (s Secrets) HashStaffState(state string) []byte { return s.Hasher.Hash(PurposeStaffState, state) }
