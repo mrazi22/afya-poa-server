@@ -104,12 +104,27 @@ const (
 	FactRateLimitTrip  Fact = "rate_limit.tripped"
 )
 
+// The facts of staff sign-in and of who may do what at a clinic (Identity S2).
+const (
+	FactStaffLoginSucceeded Fact = "staff.login.succeeded"
+	FactStaffLoginFailed    Fact = "staff.login.failed"
+	FactStaffSessionRevoked Fact = "staff.session.revoked"
+	FactStaffInvited        Fact = "staff.invited"
+	FactStaffJoined         Fact = "staff.joined"
+	FactStaffRolesChanged   Fact = "staff.roles_changed"
+	FactStaffRemoved        Fact = "staff.removed"
+)
+
 // Facts lists every fact.
-var Facts = []Fact{FactOTPRequested, FactLoginSucceeded, FactLoginFailed, FactSessionRevoked, FactRateLimitTrip}
+var Facts = []Fact{
+	FactOTPRequested, FactLoginSucceeded, FactLoginFailed, FactSessionRevoked, FactRateLimitTrip,
+	FactStaffLoginSucceeded, FactStaffLoginFailed, FactStaffSessionRevoked, FactStaffInvited,
+	FactStaffJoined, FactStaffRolesChanged, FactStaffRemoved,
+}
 
 // A Subject is what a fact was about: a kind and an id, never a name or a number.
 type Subject struct {
-	Kind string // "challenge", "session" or "patient"
+	Kind string // "challenge", "session", "patient", "user" or "invitation"
 	ID   ids.ID
 }
 

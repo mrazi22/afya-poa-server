@@ -10,6 +10,7 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/app"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/authz"
 	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
+	"github.com/mrazi22/afya-poa-server/internal/platform/httpx"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/platform/outbox"
 )
@@ -29,6 +30,9 @@ type Deps struct {
 	// ErrPatientSignInOff (and no cookie is ever accepted), which is what a process that only
 	// authorises staff, or a test of Authz alone, wants. A process that serves patients sets it.
 	Patients *PatientDeps
+	// Staff turns staff sign-in and the team's management on. Nil leaves them off: Routes() is then
+	// empty and ProvisionClinic answers ErrStaffSignInOff.
+	Staff *StaffDeps
 }
 
 // ErrPatientSignInOff is what a module built without Deps.Patients answers.
@@ -39,6 +43,8 @@ var ErrPatientSignInOff = errors.New("identity: patient sign-in is not configure
 type Module struct {
 	authz    *authz.Authz
 	patients PatientSignIn
+	staff    *app.Staff
+	routes   []httpx.Route
 }
 
 // New returns the module.
@@ -53,6 +59,13 @@ func New(d Deps) (*Module, error) {
 			return nil, err
 		}
 		m.patients = p
+	}
+	if d.Staff != nil {
+		svc, routes, err := newStaff(*d.Staff, m.authz, d.Clock, d.Log)
+		if err != nil {
+			return nil, err
+		}
+		m.staff, m.routes = svc, routes
 	}
 	return m, nil
 }
@@ -88,6 +101,22 @@ func newPatientSignIn(p PatientDeps, clk clock.Clock, log *slog.Logger) (Patient
 
 // Authz is what other modules are given to authorise with.
 func (m *Module) Authz() Authz { return m.authz }
+
+// Routes returns the HTTP endpoints of staff sign-in and the team: none when Deps.Staff was not set.
+func (m *Module) Routes() []httpx.Route { return m.routes }
+
+// Provisioner is what Tenancy calls when it creates a clinic. A module built without Deps.Staff
+// returns one that refuses.
+func (m *Module) Provisioner() ClinicProvisioner {
+	if m.staff == nil {
+		return noStaff{}
+	}
+	return m.staff
+}
+
+type noStaff struct{}
+
+func (noStaff) ProvisionClinic(context.Context, ProvisionRequest) error { return ErrStaffSignInOff }
 
 // Patients is patient sign-in. A module built without Deps.Patients returns one that refuses
 // everything.

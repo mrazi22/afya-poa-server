@@ -35,6 +35,8 @@ var rlsGlobal = []rls.Entry{
 	{Table: "identity.staff_user", Reason: "a staff member belongs to a person who may work at several clinics, not to one clinic; what they may do at each is in identity.membership, which has row-level security"},
 	{Table: "identity.doctor_registration", Reason: "a doctor's professional standing (licence, KMPDC number) belongs to the person, whichever clinics they work at"},
 	{Table: "identity.connected_account", Reason: "a doctor's Google link belongs to the person; the tokens themselves are in Infisical, only their path is here"},
+	{Table: "identity.staff_session", Reason: "a staff session belongs to the person and is found by its cookie's hash before any clinic is known; it holds hashes, times and the id of the clinic chosen, no clinic's data"},
+	{Table: "identity.staff_login", Reason: "a sign-in in flight (state hash, nonce, verifier) lives ten minutes before any clinic or person is known; no clinic's data"},
 	{Table: "identity.rate_event", Reason: "rate counters keyed by keyed hashes of a phone, an address or a clinic, limited across clinics on purpose; no names, numbers or clinic rows"},
 }
 
@@ -50,4 +52,5 @@ var rlsAppendOnly = []rls.Entry{
 // owner's rights and so skips row-level security: each is a door, and each needs a reason.
 var rlsDefiners = []rls.Entry{
 	{Table: "tenancy.resolve_slug", Reason: "finds a clinic from the exact address in its link before any clinic context exists; owned by a role that can read six public columns of the registry, answers for one slug and cannot list"},
+	{Table: "identity.clinics_of", Reason: "lists the clinics where one person holds a role, before they have chosen a clinic; owned by a role that can read four columns of the memberships, answers for one person and cannot list anyone else"},
 }

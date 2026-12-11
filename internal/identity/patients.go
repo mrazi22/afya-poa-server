@@ -173,6 +173,18 @@ const (
 	FactRateLimitTrip  = ports.FactRateLimitTrip
 )
 
+// The facts staff sign-in and the team's management record. The first three are SECURITY entries,
+// the rest ADMIN ones.
+const (
+	FactStaffLoginSucceeded = ports.FactStaffLoginSucceeded
+	FactStaffLoginFailed    = ports.FactStaffLoginFailed
+	FactStaffSessionRevoked = ports.FactStaffSessionRevoked
+	FactStaffInvited        = ports.FactStaffInvited
+	FactStaffJoined         = ports.FactStaffJoined
+	FactStaffRolesChanged   = ports.FactStaffRolesChanged
+	FactStaffRemoved        = ports.FactStaffRemoved
+)
+
 // Facts lists every fact.
 func Facts() []Fact { return append([]Fact(nil), ports.Facts...) }
 

@@ -1,0 +1,98 @@
+package identity
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/postgres"
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/app"
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/authz"
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/domain"
+	identityhttp "github.com/mrazi22/afya-poa-server/internal/identity/internal/http"
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/ports"
+	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
+	"github.com/mrazi22/afya-poa-server/internal/platform/db"
+	"github.com/mrazi22/afya-poa-server/internal/platform/httpx"
+)
+
+// What staff sign-in asks of the world outside Identity.
+type (
+	// OIDC is Keycloak as a sign-in provider. adapters/keycloak builds the real one inside this module's
+	// wiring; the type is public so a process can hand in its own configuration.
+	OIDC = ports.OIDC
+	// Directory is Keycloak's admin side: an organisation per clinic and switching a person off.
+	Directory = ports.Directory
+	// StaffMailer delivers an invitation to join a clinic. Messaging provides it.
+	StaffMailer = ports.StaffMailer
+	// InvitationMessage is an invitation for the mailer to deliver at once.
+	InvitationMessage = ports.InvitationMessage
+	// StaffClinics is what Identity asks of Tenancy about a clinic for staff.
+	StaffClinics = ports.StaffClinics
+	// StaffClinic is the answer.
+	StaffClinic = ports.StaffClinic
+	// Claims are what Keycloak vouched for in a verified ID token.
+	Claims = domain.Claims
+	// AuthRequest is what the redirect to Keycloak carries.
+	AuthRequest = ports.AuthRequest
+	// PersonSealer seals what belongs to a person and not to a clinic, with the platform's key.
+	PersonSealer = ports.PersonSealer
+)
+
+// StaffDeps turns staff sign-in and the team's management on. Every field is required: sign-in that
+// could not check a token, find a clinic, seal an address, send an invitation or be audited must not
+// start.
+type StaffDeps struct {
+	// Pool is the API's connection pool, logged in as a member of app_role.
+	Pool   db.Beginner
+	Hasher Hasher
+	OIDC   OIDC
+	// Directory mirrors people and clinics into Keycloak.
+	Directory Directory
+	Mailer    StaffMailer
+	Clinics   StaffClinics
+	// Sealer seals an invitation's address with the clinic's key; People seals a staff member's
+	// address with the platform's.
+	Sealer Sealer
+	People PersonSealer
+	// Facts writes the audit entries of sign-in and of the team's changes.
+	Facts FactRecorder
+	// WebBase is the web app's address, https with no path (http for localhost): where the browser is
+	// sent after sign-in, where invitation links point, and the only Origin that may change anything.
+	WebBase string
+}
+
+// ProvisionRequest is what Tenancy gives Identity when it creates a clinic.
+type ProvisionRequest = app.ProvisionRequest
+
+// ErrStaffSignInOff is what a module built without Deps.Staff answers.
+var ErrStaffSignInOff = errors.New("identity: staff sign-in is not configured in this process")
+
+// ClinicProvisioner sets a clinic up on the Identity side: its organisation in Keycloak and the
+// owner's invitation. Only the platform operator's context may call it.
+type ClinicProvisioner interface {
+	ProvisionClinic(ctx context.Context, r ProvisionRequest) error
+}
+
+func newStaff(d StaffDeps, a *authz.Authz, clk clock.Clock, log *slog.Logger) (*app.Staff, []httpx.Route, error) {
+	if d.Pool == nil || d.Hasher == nil || d.OIDC == nil || d.Directory == nil || d.Mailer == nil || d.Clinics == nil ||
+		d.Sealer == nil || d.People == nil || d.Facts == nil {
+		return nil, nil, errors.New("identity: StaffDeps needs a Pool, Hasher, OIDC, Directory, Mailer, Clinics, Sealer, People and Facts")
+	}
+	if clk == nil {
+		clk = clock.System{}
+	}
+	svc, err := app.NewStaff(app.Staff{
+		Store: &postgres.StaffStore{Pool: d.Pool}, OIDC: d.OIDC, Directory: d.Directory, Mailer: d.Mailer, Clinics: d.Clinics,
+		Sealer: d.Sealer, People: d.People, Secrets: app.Secrets{Hasher: d.Hasher}, Clock: clk, Audit: d.Facts,
+		Authz: a, Manage: StaffManage, Log: log, WebBase: d.WebBase,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	routes, err := identityhttp.Routes(svc, identityhttp.Config{WebBase: d.WebBase, Log: log, Clock: clk})
+	if err != nil {
+		return nil, nil, err
+	}
+	return svc, routes, nil
+}
