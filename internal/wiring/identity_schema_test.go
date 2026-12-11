@@ -211,17 +211,24 @@ func TestTheLoginRolesTouchIdentityOnlyAsTheDesignSays(t *testing.T) {
 
 		// It writes none of them yet, and holds nothing on the tables that belong to people.
 		for _, table := range clinicTables {
-			for _, sql := range []string{`INSERT INTO identity.` + table + ` DEFAULT VALUES`, `UPDATE identity.` + table + ` SET clinic_id = clinic_id`, `DELETE FROM identity.` + table} {
+			sqls := []string{`INSERT INTO identity.` + table + ` DEFAULT VALUES`, `UPDATE identity.` + table + ` SET clinic_id = clinic_id`, `DELETE FROM identity.` + table}
+			if table == "membership" || table == "invitation" {
+				// Staff sign-in (S2) adds and updates these; a membership is revoked, never deleted.
+				sqls = sqls[2:]
+			}
+			for _, sql := range sqls {
 				if got := pgCode(try(ctx, tx, sql)); got != insufficientPrivilege {
 					t.Errorf("app_role: %q gave SQLSTATE %q, want %s (permission denied)", sql, got, insufficientPrivilege)
 				}
 			}
 		}
 		for _, table := range []string{"staff_user", "doctor_registration", "connected_account"} {
-			for _, sql := range []string{`SELECT 1 FROM identity.` + table, `INSERT INTO identity.` + table + ` DEFAULT VALUES`, `UPDATE identity.` + table + ` SET user_id = user_id`, `DELETE FROM identity.` + table} {
-				if table == "staff_user" && sql == `UPDATE identity.staff_user SET user_id = user_id` {
-					sql = `UPDATE identity.staff_user SET id = id`
-				}
+			sqls := []string{`SELECT 1 FROM identity.` + table, `INSERT INTO identity.` + table + ` DEFAULT VALUES`, `UPDATE identity.` + table + ` SET user_id = user_id`, `DELETE FROM identity.` + table}
+			if table == "staff_user" {
+				// Staff sign-in (S2) reads, adds and updates the person; nobody deletes one.
+				sqls = []string{`DELETE FROM identity.staff_user`}
+			}
+			for _, sql := range sqls {
 				if got := pgCode(try(ctx, tx, sql)); got != insufficientPrivilege {
 					t.Errorf("app_role: %q gave SQLSTATE %q, want %s (permission denied)", sql, got, insufficientPrivilege)
 				}

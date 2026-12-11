@@ -249,18 +249,28 @@ func Check(ctx context.Context, q db.DBTX, p Policy) (Report, error) {
 	return r, nil
 }
 
+// doorPolicies are the policies that let the owner of a reviewed SECURITY DEFINER function read a
+// clinic table across clinics. Each is a whole door: its table, its name, the one role it is for.
+var doorPolicies = []struct{ table, name, role string }{
+	{"tenancy.clinic", "resolver_read", "tenancy_resolver"},
+	{"identity.membership", "directory_read", "identity_directory"},
+}
+
 // policyProblem returns what is wrong with one policy on a clinic table, or "" if it is fine.
 func policyProblem(schema string, pol policyFacts) string {
 	// The console manages the tenancy registry and sees every clinic's row there by design.
 	if schema == "tenancy" && slices.Equal(pol.roles, []string{"console_role"}) {
 		return ""
 	}
-	// The owner of tenancy.resolve_slug reads the registry to find a clinic from the address in its
-	// link, before any clinic context exists. Only that table, only SELECT, only that role; the
-	// function and the column privileges decide what it can actually see.
-	if pol.table == "tenancy.clinic" && pol.name == "resolver_read" && pol.cmd == "SELECT" &&
-		pol.qual == "true" && slices.Equal(pol.roles, []string{"tenancy_resolver"}) {
-		return ""
+	// The owners of the reviewed SECURITY DEFINER functions read one table each, before any clinic
+	// context exists: tenancy.resolve_slug the registry, identity.clinics_of the memberships. Only that
+	// table, only SELECT, only that role; the function and the column privileges decide what it can
+	// actually see.
+	for _, door := range doorPolicies {
+		if pol.table == door.table && pol.name == door.name && pol.cmd == "SELECT" &&
+			pol.qual == "true" && slices.Equal(pol.roles, []string{door.role}) {
+			return ""
+		}
 	}
 	// A restrictive policy can only take rows away, so it cannot open a hole by itself.
 	if pol.permissive == "RESTRICTIVE" {
