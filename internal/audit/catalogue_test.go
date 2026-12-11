@@ -81,6 +81,9 @@ func TestPatientSignInActionsAreInTheCatalogue(t *testing.T) {
 		{IdentityLoginFailed, "identity.login.failed", []string{"challenge"}, false, false},
 		{IdentitySessionRevoked, "identity.session.revoked", []string{"patient"}, true, true},
 		{IdentityRateLimitTripped, "identity.rate_limit.tripped", nil, false, true},
+		{IdentityStaffLoginSucceeded, "identity.staff.login.succeeded", []string{"session"}, true, false},
+		{IdentityStaffLoginFailed, "identity.staff.login.failed", nil, false, true},
+		{IdentityStaffSessionRevoked, "identity.staff.session.revoked", []string{"user"}, true, true},
 	} {
 		def, ok := catalogue.Lookup(tc.key)
 		if !ok {
@@ -98,6 +101,35 @@ func TestPatientSignInActionsAreInTheCatalogue(t *testing.T) {
 		}
 		if len(def.Sections) != 0 {
 			t.Errorf("%s names sections", tc.name)
+		}
+	}
+}
+
+// TestStaffManagementActionsAreInTheCatalogue pins the four Identity S2 facts about who may do what
+// at a clinic. They are ADMIN entries kept as long as the clinic's records, and hold ids and one
+// fixed word, never a name or an address.
+func TestStaffManagementActionsAreInTheCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		key      ActionKey
+		name     string
+		subject  string
+		reasoned bool
+	}{
+		{IdentityStaffInvited, "identity.staff.invited", "invitation", false},
+		{IdentityStaffJoined, "identity.staff.joined", "user", false},
+		{IdentityStaffRolesChanged, "identity.staff.roles_changed", "user", true},
+		{IdentityStaffRemoved, "identity.staff.removed", "user", false},
+	} {
+		def, ok := catalogue.Lookup(tc.key)
+		if !ok {
+			t.Errorf("%s is not in the catalogue", tc.name)
+			continue
+		}
+		if tc.key.String() != tc.name || def.Category != domain.Admin || def.Retention != domain.RetainClinical || def.Category.FailOpen() {
+			t.Errorf("%s: got %s, category %s, retention %s", tc.name, tc.key, def.Category, def.Retention)
+		}
+		if strings.Join(def.Subjects, ",") != tc.subject || !def.SubjectRequired || (def.Reason == domain.ReasonRequired) != tc.reasoned || len(def.Sections) != 0 {
+			t.Errorf("%s: subjects %v required %v reason %v", tc.name, def.Subjects, def.SubjectRequired, def.Reason)
 		}
 	}
 }

@@ -65,4 +65,58 @@ var (
 	IdentityRateLimitTripped = define("identity", "rate_limit.tripped", domain.Def{
 		Category: domain.Security, Retention: domain.RetainSecurity, Reason: domain.ReasonRequired,
 	})
+
+	// The staff actions of Identity S2. Sign-in facts are SECURITY entries; changes to who may do
+	// what at a clinic are ADMIN entries kept as long as the clinic's records, because they are how
+	// the clinic shows who held which role when. No entry holds an email address, a name, a token or
+	// a cookie: the subject is an id, and the one reason is a fixed word.
+
+	// IdentityStaffLoginSucceeded: a person signed in through Keycloak and was given a session. The
+	// subject is the session; from here on the person is the actor.
+	IdentityStaffLoginSucceeded = define("identity", "staff.login.succeeded", domain.Def{
+		Category: domain.Security, Retention: domain.RetainSecurity,
+		Subjects: []string{"session"}, SubjectRequired: true,
+	})
+
+	// IdentityStaffLoginFailed: a sign-in that Keycloak accepted was refused here (no account, no
+	// second factor, a bad invitation, a deactivated person). The reason is a fixed word; the person
+	// is not named, because they may not be anyone Identity knows.
+	IdentityStaffLoginFailed = define("identity", "staff.login.failed", domain.Def{
+		Category: domain.Security, Retention: domain.RetainSecurity, Reason: domain.ReasonRequired,
+	})
+
+	// IdentityStaffSessionRevoked: someone ended a staff member's sessions from outside their own
+	// sign-out (a role change, a removal, an admin). The subject is the person; the reason is one of
+	// Identity's closed list, in capitals.
+	IdentityStaffSessionRevoked = define("identity", "staff.session.revoked", domain.Def{
+		Category: domain.Security, Retention: domain.RetainSecurity, Reason: domain.ReasonRequired,
+		Subjects: []string{"user"}, SubjectRequired: true,
+	})
+
+	// IdentityStaffInvited: an owner or admin invited someone to the clinic, or Tenancy invited the
+	// owner when it created the clinic. The subject is the invitation.
+	IdentityStaffInvited = define("identity", "staff.invited", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical,
+		Subjects: []string{"invitation"}, SubjectRequired: true,
+	})
+
+	// IdentityStaffJoined: an invitation was accepted and the person became a member. The subject is
+	// the person.
+	IdentityStaffJoined = define("identity", "staff.joined", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical,
+		Subjects: []string{"user"}, SubjectRequired: true,
+	})
+
+	// IdentityStaffRolesChanged: a member's roles or one of the two clinic switches changed. The
+	// subject is the person; the reason is their highest role afterwards, in capitals.
+	IdentityStaffRolesChanged = define("identity", "staff.roles_changed", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical, Reason: domain.ReasonRequired,
+		Subjects: []string{"user"}, SubjectRequired: true,
+	})
+
+	// IdentityStaffRemoved: a member lost every role at the clinic. The subject is the person.
+	IdentityStaffRemoved = define("identity", "staff.removed", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical,
+		Subjects: []string{"user"}, SubjectRequired: true,
+	})
 )
