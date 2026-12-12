@@ -36,6 +36,7 @@ type rig struct {
 	facts  *fake.Facts
 	reader *fake.Reader
 	ident  *fake.Identity
+	ready  *fake.Readiness
 	clock  *clock.Fake
 	logs   *bytes.Buffer
 	op     domain.Operator
@@ -54,7 +55,14 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Clock: clk})
+	r.ready = &fake.Readiness{}
+	r.ready.Answer(domain.Check{Key: "owner_joined", Title: "The clinic's first owner has joined", Required: true, Status: domain.CheckPass})
+	live, err := app.NewGoLive(&app.GoLive{Clinics: r.store, Store: r.store, Clock: clk,
+		Sources: []ports.ReadinessSource{{Module: "identity", Readiness: r.ready}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +237,11 @@ func TestEveryPlatformRouteNeedsASession(t *testing.T) {
 		{method: "POST", path: "/v1/platform/clinics/" + id + "/setup", origin: web},
 		{method: "GET", path: "/v1/platform/clinics/" + id + "/owner"},
 		{method: "POST", path: "/v1/platform/clinics/" + id + "/owner-invitation", origin: web},
+		{method: "GET", path: "/v1/platform/clinics/" + id + "/checklist"},
+		{method: "PUT", path: "/v1/platform/clinics/" + id + "/manual-checks/public_phone", origin: web, body: "{}"},
+		{method: "POST", path: "/v1/platform/clinics/" + id + "/go-live", origin: web, body: "{}"},
+		{method: "GET", path: "/v1/platform/settings/real_data_allowed"},
+		{method: "PUT", path: "/v1/platform/settings/real_data_allowed", origin: web, body: "{}"},
 		{method: "GET", path: "/v1/platform/health"},
 		{method: "POST", path: "/auth/logout", origin: web},
 		{method: "GET", path: "/v1/platform/me", cookie: "not-a-session"},
@@ -344,6 +357,14 @@ func TestASensitiveActionAsksForTheSecondFactorAgain(t *testing.T) {
 	w = r.do(call{method: "POST", path: "/v1/platform/clinics/" + ids.New().String() + "/owner-invitation", cookie: cookie, origin: web})
 	if w.Code != nethttp.StatusForbidden || errCode(r.json(w)) != "step_up" {
 		t.Errorf("a fresh owner link: %d %s", w.Code, w.Body.String())
+	}
+	w = r.do(call{method: "POST", path: "/v1/platform/clinics/" + ids.New().String() + "/go-live", cookie: cookie, origin: web, body: map[string]any{"slug": "x"}})
+	if w.Code != nethttp.StatusForbidden || errCode(r.json(w)) != "step_up" {
+		t.Errorf("go live: %d %s", w.Code, w.Body.String())
+	}
+	w = r.do(call{method: "PUT", path: "/v1/platform/settings/real_data_allowed", cookie: cookie, origin: web, body: map[string]any{"value": "false"}})
+	if w.Code != nethttp.StatusForbidden || errCode(r.json(w)) != "step_up" {
+		t.Errorf("the real-data gate: %d %s", w.Code, w.Body.String())
 	}
 	// The page can still tell the operator why: me says the factor is stale.
 	w = r.do(call{method: "GET", path: "/v1/platform/me", cookie: cookie, header: map[string]string{"X-Afya-Background": "1"}})
@@ -555,5 +576,225 @@ func TestAFreshLinkAndWhereTheOwnerStandsOverHTTP(t *testing.T) {
 	r2.ident.Fail(nil)
 	if w := r2.do(call{method: "POST", path: "/v1/platform/clinics/" + id2.String() + "/owner-invitation", cookie: cookie2, origin: web}); w.Code != nethttp.StatusConflict || errCode(r2.json(w)) != "no_invitation" {
 		t.Errorf("no invitation yet: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// --- Going live ---------------------------------------------------------------------------------
+
+// makeClinic creates a clinic over HTTP and returns its id.
+func (r *rig) makeClinic(cookie, slug, kind string) string {
+	r.t.Helper()
+	id := ids.New().String()
+	form := map[string]any{"id": id, "slug": slug, "kind": kind, "legal_name": "Mercy Medical Services Ltd", "display_name": "Mercy Clinic", "owner_email": "owner@mercy.example"}
+	if w := r.do(call{method: "POST", path: "/v1/platform/clinics", cookie: cookie, origin: web, body: form}); w.Code != nethttp.StatusCreated {
+		r.t.Fatalf("create %s: %d %s", slug, w.Code, w.Body.String())
+	}
+	return id
+}
+
+func (r *rig) manual(cookie, id, key string, body map[string]any) *httptest.ResponseRecorder {
+	return r.do(call{method: "PUT", path: "/v1/platform/clinics/" + id + "/manual-checks/" + key, cookie: cookie, origin: web, body: body})
+}
+
+var signoff = map[string]any{"signer": "Wanjiru Kamau", "role": "Advocate", "reference": "Opinion letter 2026-11-30", "signed_on": "2026-12-01"}
+
+func TestTheChecklistShowsWhatIsMissingAndIsNeverCached(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := r.makeClinic(cookie, "mercy", "REAL")
+
+	w := r.do(call{method: "GET", path: "/v1/platform/clinics/" + id + "/checklist", cookie: cookie})
+	got := r.json(w)
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || got["can_go_live"] != false || got["total"] != float64(9) || got["passed"] != float64(2) {
+		t.Fatalf("checklist: %d %s", w.Code, w.Body.String())
+	}
+	checks, _ := got["checks"].([]any)
+	manual, _ := got["manual"].([]any)
+	blockers, _ := got["blockers"].([]any)
+	gate, _ := got["gate"].(map[string]any)
+	if len(checks) != 2 || len(manual) != 7 || len(blockers) != 8 || gate["required"] != true || gate["open"] != false {
+		t.Errorf("checks %d, manual %d, blockers %d, gate %v", len(checks), len(manual), len(blockers), gate)
+	}
+	first, _ := checks[0].(map[string]any)
+	if first["module"] != "tenancy" || first["key"] != "setup_complete" || first["status"] != "PASS" || first["required"] != true {
+		t.Errorf("the first check: %v", first)
+	}
+	// Nothing about the owner reaches the checklist.
+	if strings.Contains(w.Body.String(), "owner@") {
+		t.Error("the owner's address is in the checklist")
+	}
+	if w := r.do(call{method: "GET", path: "/v1/platform/clinics/" + ids.New().String() + "/checklist", cookie: cookie}); w.Code != 404 || errCode(r.json(w)) != "not_found" {
+		t.Errorf("an unknown clinic: %d %s", w.Code, w.Body.String())
+	}
+	if w := r.do(call{method: "GET", path: "/v1/platform/clinics/not-an-id/checklist", cookie: cookie}); w.Code != 404 {
+		t.Errorf("a bad id: %d", w.Code)
+	}
+}
+
+func TestAManualItemIsRecordedWithItsNoteAndEvidenceAndShownBack(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := r.makeClinic(cookie, "mercy", "REAL")
+
+	w := r.manual(cookie, id, "processor_agreement", map[string]any{"done": true, "note": "Signed on 3 December", "evidence": "Agreement PA-004"})
+	got := r.json(w)
+	if w.Code != 200 || got["key"] != "processor_agreement" || got["done"] != true || got["recorded"] != true || got["note"] != "Signed on 3 December" || got["evidence"] != "Agreement PA-004" {
+		t.Fatalf("record: %d %s", w.Code, w.Body.String())
+	}
+	list := r.json(r.do(call{method: "GET", path: "/v1/platform/clinics/" + id + "/checklist", cookie: cookie}))
+	if list["passed"] != float64(3) {
+		t.Errorf("passed %v, want 3", list["passed"])
+	}
+
+	for name, tc := range map[string]struct {
+		key  string
+		body any
+		code int
+		word string
+	}{
+		"an item nobody defined": {"no_such_item", map[string]any{"done": true, "note": "n", "evidence": "e"}, 404, "not_found"},
+		"nothing to show":        {"public_phone", map[string]any{"done": true}, 422, "invalid"},
+		"a field nobody knows":   {"public_phone", map[string]any{"done": true, "note": "n", "evidence": "e", "who": "me"}, 400, "invalid"},
+		"not json":               {"public_phone", "done=true", 400, "invalid"},
+	} {
+		w := r.do(call{method: "PUT", path: "/v1/platform/clinics/" + id + "/manual-checks/" + tc.key, cookie: cookie, origin: web, body: tc.body})
+		if w.Code != tc.code || errCode(r.json(w)) != tc.word {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	// A problem names the field, in the platform's words, and echoes nothing typed.
+	w = r.manual(cookie, id, "public_phone", map[string]any{"done": true, "note": "secret-note-text\u0000", "evidence": ""})
+	if w.Code != 422 || !strings.Contains(w.Body.String(), `"field":"evidence"`) || strings.Contains(w.Body.String(), "secret-note-text") {
+		t.Errorf("a wrong record: %d %s", w.Code, w.Body.String())
+	}
+	// It is a change: it comes from the console's own origin.
+	if w := r.do(call{method: "PUT", path: "/v1/platform/clinics/" + id + "/manual-checks/public_phone", cookie: cookie, origin: "https://evil.example",
+		body: map[string]any{"done": true, "note": "n", "evidence": "e"}}); w.Code != nethttp.StatusForbidden {
+		t.Errorf("another origin: %d", w.Code)
+	}
+}
+
+func TestGoLiveSaysEverythingThatBlocksAndThenOpensTheClinic(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := r.makeClinic(cookie, "mercy", "REAL")
+	goLive := func(slug string) *httptest.ResponseRecorder {
+		return r.do(call{method: "POST", path: "/v1/platform/clinics/" + id + "/go-live", cookie: cookie, origin: web, body: map[string]any{"slug": slug}})
+	}
+
+	// The wrong address typed: refused before anything is read.
+	if w := goLive("merci"); w.Code != 422 || errCode(r.json(w)) != "confirmation" {
+		t.Errorf("a wrong address: %d %s", w.Code, w.Body.String())
+	}
+	if len(r.ready.Asked()) != 0 {
+		t.Error("a module was asked although the confirmation was wrong")
+	}
+	// Right address, but nothing recorded and the gate closed: every blocker, together.
+	w := goLive("mercy")
+	e, _ := r.json(w)["error"].(map[string]any)
+	blockers, _ := e["blockers"].([]any)
+	if w.Code != 409 || errCode(r.json(w)) != "not_ready" || len(blockers) != 8 {
+		t.Fatalf("not ready: %d %s", w.Code, w.Body.String())
+	}
+	b, _ := blockers[len(blockers)-1].(map[string]any)
+	if b["source"] != "gate" || b["reason"] == "" || b["title"] == "" {
+		t.Errorf("the last blocker: %v", b)
+	}
+
+	for _, item := range domain.ManualItems {
+		if w := r.manual(cookie, id, item.Key, map[string]any{"done": true, "note": "checked", "evidence": "ref"}); w.Code != 200 {
+			t.Fatalf("record %s: %d %s", item.Key, w.Code, w.Body.String())
+		}
+	}
+	// Open the gate: sign-offs and the phrase the page was shown.
+	g := r.json(r.do(call{method: "GET", path: "/v1/platform/settings/real_data_allowed", cookie: cookie}))
+	phrase, _ := g["confirm_phrase"].(string)
+	if phrase != "open real data for 1 clinic" || g["value"] != "false" || len(g["affected_clinics"].([]any)) != 1 {
+		t.Fatalf("the gate: %v", g)
+	}
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		return r.do(call{method: "PUT", path: "/v1/platform/settings/real_data_allowed", cookie: cookie, origin: web, body: body})
+	}
+	if w := put(map[string]any{"value": "true", "confirm": "yes", "hosting_signoff": signoff, "consent_signoff": signoff}); w.Code != 422 || errCode(r.json(w)) != "confirmation" {
+		t.Errorf("a wrong phrase: %d %s", w.Code, w.Body.String())
+	}
+	if w := put(map[string]any{"value": "true", "confirm": phrase}); w.Code != 422 || !strings.Contains(w.Body.String(), "hosting_signoff.signer") {
+		t.Errorf("no sign-offs: %d %s", w.Code, w.Body.String())
+	}
+	w = put(map[string]any{"value": "true", "confirm": phrase, "hosting_signoff": signoff, "consent_signoff": signoff})
+	if got := r.json(w); w.Code != 200 || got["value"] != "true" || got["version"] != float64(1) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("open the gate: %d %s", w.Code, w.Body.String())
+	}
+
+	// Typed right, everything passes: the clinic opens, and a second press is a conflict.
+	if w := goLive("mercy"); w.Code != 200 || r.json(w)["status"] != "ACTIVE" {
+		t.Fatalf("go live: %d %s", w.Code, w.Body.String())
+	}
+	if w := goLive("mercy"); w.Code != 409 || errCode(r.json(w)) != "wrong_state" {
+		t.Errorf("a second press: %d %s", w.Code, w.Body.String())
+	}
+	// It is a change: it comes from the console's own origin.
+	if w := r.do(call{method: "POST", path: "/v1/platform/clinics/" + id + "/go-live", cookie: cookie, origin: "https://evil.example", body: map[string]any{"slug": "mercy"}}); w.Code != nethttp.StatusForbidden {
+		t.Errorf("another origin: %d", w.Code)
+	}
+	if w := r.do(call{method: "POST", path: "/v1/platform/clinics/" + ids.New().String() + "/go-live", cookie: cookie, origin: web, body: map[string]any{"slug": "mercy"}}); w.Code != 404 {
+		t.Errorf("an unknown clinic: %d", w.Code)
+	}
+}
+
+func TestTheRealDataGateRefusesWhatIsNotAYesOrNoAndAnUnknownSetting(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	put := func(key string, body any) *httptest.ResponseRecorder {
+		return r.do(call{method: "PUT", path: "/v1/platform/settings/" + key, cookie: cookie, origin: web, body: body})
+	}
+	for name, tc := range map[string]struct {
+		key  string
+		body any
+		code int
+	}{
+		"a value that is neither":   {"real_data_allowed", map[string]any{"value": "yes"}, 422},
+		"no value":                  {"real_data_allowed", map[string]any{}, 422},
+		"a field nobody knows":      {"real_data_allowed", map[string]any{"value": "false", "force": true}, 400},
+		"a setting nobody defined":  {"reviews_allowed", map[string]any{"value": "false"}, 404},
+		"a boolean, not its string": {"real_data_allowed", map[string]any{"value": false}, 400},
+	} {
+		if w := put(tc.key, tc.body); w.Code != tc.code {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if w := r.do(call{method: "GET", path: "/v1/platform/settings/reviews_allowed", cookie: cookie}); w.Code != 404 {
+		t.Errorf("reading an unknown setting: %d", w.Code)
+	}
+	// Closing a closed gate is fine and writes nothing.
+	w := put("real_data_allowed", map[string]any{"value": "false"})
+	if got := r.json(w); w.Code != 200 || got["value"] != "false" || got["version"] != float64(0) {
+		t.Errorf("close a closed gate: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAModuleThatBreaksShowsAsUnknownOverHTTPAndHidesWhy(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := r.makeClinic(cookie, "mercy", "REAL")
+	r.ready.Fail(errors.New("dial tcp 10.0.0.7:5432: connection refused"))
+	w := r.do(call{method: "GET", path: "/v1/platform/clinics/" + id + "/checklist", cookie: cookie})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"UNKNOWN"`) || strings.Contains(w.Body.String(), "10.0.0.7") {
+		t.Errorf("checklist: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAGateOpeningThatLostARaceOverTheCountIsAConflict(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	r.makeClinic(cookie, "mercy", "REAL")
+	g := r.json(r.do(call{method: "GET", path: "/v1/platform/settings/real_data_allowed", cookie: cookie}))
+	phrase, _ := g["confirm_phrase"].(string)
+	// The page read the count, the phrase fits, and a clinic appears before the change: the store refuses.
+	r.store.Break("SetGate", ports.ErrGateStale)
+	w := r.do(call{method: "PUT", path: "/v1/platform/settings/real_data_allowed", cookie: cookie, origin: web,
+		body: map[string]any{"value": "true", "confirm": phrase, "hosting_signoff": signoff, "consent_signoff": signoff}})
+	if w.Code != 409 || errCode(r.json(w)) != "stale" {
+		t.Errorf("a stale count: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -89,7 +89,7 @@ func (e env) clean(t *testing.T, clinics ...ids.ID) {
 			return
 		}
 		for _, c := range clinics {
-			for _, table := range []string{"tenancy.status_history", "tenancy.provision_step", "tenancy.clinic_key", "tenancy.outbox", "tenancy.clinic"} {
+			for _, table := range []string{"tenancy.manual_check_history", "tenancy.manual_check", "tenancy.status_history", "tenancy.provision_step", "tenancy.clinic_key", "tenancy.outbox", "tenancy.clinic"} {
 				if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE clinic_id = $1`, c); err != nil {
 					t.Errorf("cleanup %s: %v", table, err)
 				}

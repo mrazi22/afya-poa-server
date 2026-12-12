@@ -178,6 +178,31 @@ const (
 	FactClinicCreateRequested = ports.FactClinicCreateRequested
 	FactClinicSetupRun        = ports.FactClinicSetupRun
 	FactClinicOwnerLinkIssued = ports.FactClinicOwnerLinkIssued
+
+	FactClinicManualCheckRecorded = ports.FactClinicManualCheckRecorded
+	FactClinicWentLive            = ports.FactClinicWentLive
+	FactRealDataOpened            = ports.FactRealDataOpened
+	FactRealDataClosed            = ports.FactRealDataClosed
+)
+
+// Readiness is what a module tells Tenancy about a clinic's setup (design 3.3): the checks it needs
+// passing before the clinic opens. It only reads. An error is shown as UNKNOWN and blocks.
+type Readiness = ports.Readiness
+
+// ReadinessSource is one module's Readiness with the module's name, which Tenancy shows with each check.
+type ReadinessSource = ports.ReadinessSource
+
+// Check is one thing a module needs before a clinic opens; CheckStatus is its answer.
+type (
+	Check       = domain.Check
+	CheckStatus = domain.CheckStatus
+)
+
+// The answers a check can give.
+const (
+	CheckPass    = domain.CheckPass
+	CheckFail    = domain.CheckFail
+	CheckUnknown = domain.CheckUnknown
 )
 
 // Operators is who may use the console: the people allowed to operate the platform, listed by their

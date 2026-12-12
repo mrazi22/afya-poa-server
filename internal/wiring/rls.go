@@ -35,6 +35,8 @@ var rlsGlobal = []rls.Entry{
 	{Table: "tenancy.operator", Reason: "the people allowed to operate the platform; they belong to no clinic, and only the console role may touch the table"},
 	{Table: "tenancy.console_session", Reason: "a console session (the cookie's hash, times and the operator's id); no clinic's data, and only the console role may touch the table"},
 	{Table: "tenancy.console_login", Reason: "a console sign-in in flight (state hash, nonce, verifier) for ten minutes; no clinic's data, and only the console role may touch the table"},
+	{Table: "tenancy.platform_setting", Reason: "a global switch or value of the platform (today only real_data_allowed); it belongs to no clinic, and only the console role may touch the table"},
+	{Table: "tenancy.platform_setting_history", Reason: "every change of a platform setting, with who made it and the sign-offs it rested on; no clinic's data, append-only, and only the console role may read the table"},
 	{Table: "identity.staff_user", Reason: "a staff member belongs to a person who may work at several clinics, not to one clinic; what they may do at each is in identity.membership, which has row-level security"},
 	{Table: "identity.doctor_registration", Reason: "a doctor's professional standing (licence, KMPDC number) belongs to the person, whichever clinics they work at"},
 	{Table: "identity.connected_account", Reason: "a doctor's Google link belongs to the person; the tokens themselves are in Infisical, only their path is here"},
@@ -48,6 +50,7 @@ var rlsGlobal = []rls.Entry{
 // follow every rule above; the list only adds the rule about rewriting.
 var rlsAppendOnly = []rls.Entry{
 	{Table: "tenancy.status_history", Reason: "what happened to each clinic's status, and who did it: rows are added, never changed or removed"},
+	{Table: "tenancy.manual_check_history", Reason: "every record the operator made of a clinic's manual go-live item, and who and when: rows are added, never changed or removed"},
 	{Table: "audit.entry", Reason: "the audit trail: rows are added, never changed or removed (the retention job drops whole months)"},
 }
 

@@ -150,7 +150,7 @@ func (e *tenancyEnv) remove(id ids.ID) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, _ = tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
-	for _, table := range []string{"status_history", "provision_step", "clinic_key", "outbox", "clinic"} {
+	for _, table := range []string{"manual_check_history", "manual_check", "status_history", "provision_step", "clinic_key", "outbox", "clinic"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM tenancy.`+table+` WHERE clinic_id = $1`, id); err != nil {
 			e.t.Errorf("clean up %s: %v", table, err)
 		}

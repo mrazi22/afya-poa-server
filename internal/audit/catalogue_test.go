@@ -190,7 +190,7 @@ func TestActionsLiveInTheirModulesFile(t *testing.T) {
 	}
 }
 
-// TestTenancyConsoleActionsAreInTheCatalogue pins the four actions of the console: PLATFORM entries
+// TestTenancyConsoleActionsAreInTheCatalogue pins the actions of the console: PLATFORM entries
 // of the platform's own chain, kept like financial records, that fail closed.
 func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 	for _, tc := range []struct {
@@ -202,6 +202,10 @@ func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 		{TenancyClinicCreateRequested, "tenancy.clinic.create_requested", "clinic"},
 		{TenancyClinicSetupRun, "tenancy.clinic.setup_run", "clinic"},
 		{TenancyClinicOwnerLinkIssued, "tenancy.clinic.owner_link_issued", "clinic"},
+		{TenancyClinicManualCheckRecorded, "tenancy.clinic.manual_check_recorded", "clinic"},
+		{TenancyClinicWentLive, "tenancy.clinic.went_live", "clinic"},
+		{TenancyPlatformRealDataOpened, "tenancy.platform.real_data_opened", ""},
+		{TenancyPlatformRealDataClosed, "tenancy.platform.real_data_closed", ""},
 	} {
 		def, ok := catalogue.Lookup(tc.key)
 		if !ok {
@@ -211,7 +215,7 @@ func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 		if tc.key.String() != tc.name || def.Category != domain.Platform || def.Retention != domain.RetainFinancial || def.Category.FailOpen() {
 			t.Errorf("%s: got %s, category %s, retention %s", tc.name, tc.key, def.Category, def.Retention)
 		}
-		if strings.Join(def.Subjects, ",") != tc.subject || !def.SubjectRequired || def.Reason != domain.ReasonForbidden {
+		if strings.Join(def.Subjects, ",") != tc.subject || def.SubjectRequired != (tc.subject != "") || def.Reason != domain.ReasonForbidden {
 			t.Errorf("%s: subjects %v (required %v), reason rule %v", tc.name, def.Subjects, def.SubjectRequired, def.Reason)
 		}
 	}

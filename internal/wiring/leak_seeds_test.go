@@ -46,6 +46,33 @@ var leakSeeds = map[string]testkit.LeakSeed{
 		return err
 	},
 
+	"tenancy.manual_check": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		op, err := seedOperator(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO tenancy.manual_check (clinic_id, key, done, note, evidence, recorded_by, recorded_at)
+			VALUES ($1, 'public_phone', true, 'checked', 'seed', $2, now())`, clinic, op)
+		return err
+	},
+	"tenancy.manual_check_history": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		op, err := seedOperator(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO tenancy.manual_check_history (clinic_id, key, done, note, evidence, recorded_by, recorded_at)
+			VALUES ($1, 'public_phone', true, 'checked', 'seed', $2, now())`, clinic, op)
+		return err
+	},
+
 	// The suite rolls the seed back with everything else it does, so the trail keeps nothing.
 	"audit.entry": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		_, err := tx.Exec(ctx, `
@@ -102,6 +129,15 @@ func seedClinic(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		ON CONFLICT (clinic_id) DO NOTHING`,
 		clinic, "seed-"+clinic.String()[24:])
 	return err
+}
+
+// seedOperator inserts a console operator for a record to refer to; the suite's rollback removes it.
+func seedOperator(ctx context.Context, tx pgx.Tx) (ids.ID, error) {
+	id := ids.New()
+	_, err := tx.Exec(ctx, `
+		INSERT INTO tenancy.operator (operator_id, subject, display_name, status, created_at)
+		VALUES ($1, $2, 'Seed Operator', 'ACTIVE', now())`, id, "seed-"+id.String())
+	return id, err
 }
 
 // seedStaffUser inserts a staff member for a membership to refer to. The row has no clinic, so the

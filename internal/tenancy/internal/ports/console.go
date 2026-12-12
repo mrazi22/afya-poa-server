@@ -34,6 +34,11 @@ const (
 	FactClinicCreateRequested Fact = "clinic.create_requested"
 	FactClinicSetupRun        Fact = "clinic.setup_run"
 	FactClinicOwnerLinkIssued Fact = "clinic.owner_link_issued"
+
+	FactClinicManualCheckRecorded Fact = "clinic.manual_check_recorded"
+	FactClinicWentLive            Fact = "clinic.went_live"
+	FactRealDataOpened            Fact = "platform.real_data_opened"
+	FactRealDataClosed            Fact = "platform.real_data_closed"
 )
 
 // Subject is what a fact was done to: a kind such as "clinic" and the id.
