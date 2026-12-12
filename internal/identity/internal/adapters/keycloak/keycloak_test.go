@@ -177,6 +177,11 @@ func TestTheSecondFactorIsReadFromAmrOrAcrAndNothingElse(t *testing.T) {
 func TestATokenThatDoesNotCheckIsRefused(t *testing.T) {
 	p := newIDP(t)
 	o := p.client(t, nil)
+	// The realm publishes key-1. A token naming another key is refused only once the client holds the
+	// published set, so the set is fetched with a good token first, whatever order the cases run in.
+	if _, err := o.Exchange(context.Background(), "c", "v", "n-1"); err != nil {
+		t.Fatal(err)
+	}
 	for name, mod := range map[string]func(){
 		"another issuer":                         func() { p.claims["iss"] = "https://evil.example/realms/afya" },
 		"another client":                         func() { p.claims["aud"] = "someone-else" },
@@ -394,28 +399,68 @@ func newAdminServer(t *testing.T, answer func(adminCall) int) (*keycloak.Admin, 
 	return a, &calls, &tokens
 }
 
-func TestOrganisationsAreMadeOnceAndAnExistingOneIsFine(t *testing.T) {
+func TestOrganisationsAreMadeOnceAndAnExistingOneIsFineOnlyWhenItIsThisClinics(t *testing.T) {
+	clinic := ids.New()
 	status := http.StatusCreated
 	a, calls, tokens := newAdminServer(t, func(adminCall) int { return status })
-	clinic := ids.New()
 	if err := a.EnsureOrganisation(context.Background(), clinic, "mercy", "Mercy Clinic"); err != nil {
 		t.Fatal(err)
 	}
-	status = http.StatusConflict
-	if err := a.EnsureOrganisation(context.Background(), clinic, "mercy", "Mercy Clinic"); err != nil {
-		t.Errorf("an organisation that exists: %v", err)
+	c := (*calls)[0]
+	if c.method != "POST" || c.path != "/admin/realms/afya/organizations" || c.auth != "Bearer service-token" ||
+		c.body["alias"] != "mercy" || c.body["name"] != "mercy" || c.body["description"] != "Mercy Clinic" {
+		t.Errorf("call = %+v (the name must be the slug: Keycloak wants names unique and display names repeat)", c)
 	}
 	status = http.StatusForbidden
 	if err := a.EnsureOrganisation(context.Background(), clinic, "mercy", "Mercy Clinic"); err == nil {
 		t.Error("a refusal was taken as success")
 	}
-	c := (*calls)[0]
-	if c.method != "POST" || c.path != "/admin/realms/afya/organizations" || c.auth != "Bearer service-token" ||
-		c.body["alias"] != "mercy" || c.body["name"] != "Mercy Clinic" {
-		t.Errorf("call = %+v", c)
-	}
 	if n := tokens.Load(); n != 1 {
-		t.Errorf("%d service tokens for three calls", n)
+		t.Errorf("%d service tokens for the calls", n)
+	}
+}
+
+// A 409 is a quiet success only when the organisation that exists was made for this clinic.
+func TestAnOrganisationThatAlreadyExistsMustBeThisClinicsOwn(t *testing.T) {
+	mine, theirs := ids.New(), ids.New()
+	for name, tc := range map[string]struct {
+		listed    string // the organisations Keycloak lists for the alias
+		attribute string // the clinic id the one organisation carries
+		want      bool
+	}{
+		"this clinic's own":       {`[{"id":"org-1","alias":"mercy"}]`, mine.String(), true},
+		"another clinic's":        {`[{"id":"org-1","alias":"mercy"}]`, theirs.String(), false},
+		"none carrying the alias": {`[{"id":"org-2","alias":"mercy-two"}]`, mine.String(), false},
+		"nothing listed":          {`[]`, mine.String(), false},
+		"no clinic id on the org": {`[{"id":"org-1","alias":"mercy"}]`, "", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/protocol/openid-connect/token"):
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "t", "expires_in": 300})
+			case r.Method == "POST":
+				w.WriteHeader(http.StatusConflict)
+			case r.URL.Path == "/admin/realms/afya/organizations" && r.URL.Query().Get("exact") == "true" && r.URL.Query().Get("search") == "mercy":
+				_, _ = io.WriteString(w, tc.listed)
+			case r.URL.Path == "/admin/realms/afya/organizations/org-1":
+				attrs := map[string][]string{}
+				if tc.attribute != "" {
+					attrs["clinic_id"] = []string{tc.attribute}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "org-1", "alias": "mercy", "attributes": attrs})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		a, err := keycloak.NewAdmin(keycloak.AdminConfig{Issuer: srv.URL + "/realms/afya", ClientID: "afya-admin", ClientSecret: "x", Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = a.EnsureOrganisation(context.Background(), mine, "mercy", "Mercy Clinic")
+		if (err == nil) != tc.want {
+			t.Errorf("%s: err = %v, want success=%v", name, err, tc.want)
+		}
+		srv.Close()
 	}
 }
 

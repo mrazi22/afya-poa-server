@@ -112,3 +112,49 @@ func newStaff(d StaffDeps, a *authz.Authz, clk clock.Clock, log *slog.Logger) (*
 	}
 	return svc, routes, nil
 }
+
+// KeycloakAdminConfig is how to administer one realm of Keycloak: a service-account client with the
+// rights to manage organisations and users.
+type KeycloakAdminConfig = keycloak.AdminConfig
+
+// NewKeycloakAdmin returns Keycloak's admin side for one realm: an organisation per clinic and
+// switching a person off.
+func NewKeycloakAdmin(cfg KeycloakAdminConfig) (Directory, error) {
+	a, err := keycloak.NewAdmin(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// ProvisionerDeps is what the console process gives to set clinics up in Identity without a staff
+// sign-in of its own.
+type ProvisionerDeps struct {
+	// Pool is the console's pool, logged in as a member of console_role. It reaches Identity through
+	// identity.invite_first_owner and nothing else.
+	Pool      db.DBTX
+	Hasher    Hasher
+	Directory Directory
+	Mailer    StaffMailer
+	// Sealer seals the invitation's address with the clinic's key.
+	Sealer  Sealer
+	WebBase string
+	Clock   clock.Clock
+}
+
+// NewProvisioner returns what Tenancy's creation saga calls from the console process: the clinic's
+// Keycloak organisation and the invitation of its first owner. It is the console-side counterpart of
+// Module.Provisioner, which needs the API's pool and a staff sign-in (ADR 0011).
+func NewProvisioner(d ProvisionerDeps) (ClinicProvisioner, error) {
+	if d.Pool == nil {
+		return nil, errors.New("identity: ProvisionerDeps needs a Pool")
+	}
+	p, err := app.NewProvisioning(app.Provisioning{
+		Invites: &postgres.OwnerInvites{Pool: d.Pool}, Directory: d.Directory, Mailer: d.Mailer, Sealer: d.Sealer,
+		Secrets: app.Secrets{Hasher: d.Hasher}, Clock: d.Clock, WebBase: d.WebBase,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
