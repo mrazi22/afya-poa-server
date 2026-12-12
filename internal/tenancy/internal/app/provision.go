@@ -49,6 +49,10 @@ type Provisioning struct {
 	// Failed is the step that stopped the run, or nil. The clinic stays PENDING_SETUP and the
 	// step can be run again.
 	Failed *StepFailure
+	// OwnerInvitation is the link for the clinic's first owner, when this call wrote one. It is the
+	// only time it can be seen: it is not stored, so a lost answer needs ReissueOwnerInvitation. It is
+	// set even when a later step failed, because the link was already made.
+	OwnerInvitation *ports.OwnerInvitation
 }
 
 // StepFailure is the step that failed and what it said.
@@ -146,11 +150,12 @@ func (p *Provisioner) provision(ctx context.Context, id ids.ID) (Provisioning, e
 	}
 
 	var failed *StepFailure
+	var invite *ports.OwnerInvitation
 	for _, s := range steps {
 		if s.Status == domain.StepDone {
 			continue
 		}
-		if err := p.run(ctx, c, s.Step); err != nil {
+		if err := p.run(ctx, c, s.Step, &invite); err != nil {
 			what := domain.ShortError(err.Error())
 			p.Log.Warn("tenancy: a clinic's setup step failed", "clinic", id.String(), "step", string(s.Step), "error", what)
 			if ferr := p.Console.Fail(ctx, id, s.Step, what); ferr != nil {
@@ -164,13 +169,15 @@ func (p *Provisioner) provision(ctx context.Context, id ids.ID) (Provisioning, e
 	if err != nil {
 		return Provisioning{}, fmt.Errorf("tenancy: read the clinic's steps: %w", err)
 	}
-	return report(c, steps, failed), nil
+	res := report(c, steps, failed)
+	res.OwnerInvitation = invite
+	return res, nil
 }
 
 // firstKey is the version every clinic starts with.
 const firstKey = 1
 
-func (p *Provisioner) run(ctx context.Context, c domain.Clinic, step domain.Step) error {
+func (p *Provisioner) run(ctx context.Context, c domain.Clinic, step domain.Step, invite **ports.OwnerInvitation) error {
 	switch step {
 	case domain.StepRegistry:
 		return p.Console.Finish(ctx, c.ID, step)
@@ -180,11 +187,16 @@ func (p *Provisioner) run(ctx context.Context, c domain.Clinic, step domain.Step
 		}
 		return p.Console.FinishKey(ctx, c.ID, firstKey)
 	case domain.StepIdentity:
-		err := p.Identity.ProvisionClinic(ctx, ports.ProvisionRequest{
+		inv, err := p.Identity.ProvisionClinic(ctx, ports.ProvisionRequest{
 			Clinic: c.ID, Slug: c.Slug.String(), DisplayName: c.DisplayName, OwnerEmail: c.OwnerEmail,
 		})
 		if err != nil {
 			return fmt.Errorf("set the clinic up in Identity: %w", err)
+		}
+		// Kept for the answer before the address is cleared: from here the link cannot be made again
+		// without ReissueOwnerInvitation.
+		if inv.Link != "" {
+			*invite = &inv
 		}
 		return p.Console.FinishIdentity(ctx, c.ID)
 	case domain.StepAnnounce:
@@ -193,4 +205,38 @@ func (p *Provisioner) run(ctx context.Context, c domain.Clinic, step domain.Step
 		})
 	}
 	return fmt.Errorf("unknown step %q", step)
+}
+
+// ReissueOwnerInvitation makes a fresh link for the clinic's first owner, for when the answer that
+// showed the first was lost or the link ran out. It is for a clinic whose owner has not joined: when
+// they have, it returns a zero invitation and writes nothing. ErrNoOwnerInvitation when the clinic's
+// setup never got as far as writing one (run the setup instead).
+func (p *Provisioner) ReissueOwnerInvitation(ctx context.Context, clinic ids.ID) (ports.OwnerInvitation, error) {
+	if _, err := actor(ctx); err != nil {
+		return ports.OwnerInvitation{}, err
+	}
+	c, ok, err := p.Console.Find(ctx, clinic)
+	if err != nil {
+		return ports.OwnerInvitation{}, fmt.Errorf("tenancy: read the clinic: %w", err)
+	}
+	if !ok {
+		return ports.OwnerInvitation{}, ErrNotFound
+	}
+	if c.Status == domain.Archived || c.Status == domain.Deleted {
+		return ports.OwnerInvitation{}, ErrWrongState
+	}
+	return p.Identity.ReissueOwnerInvitation(ctx, ports.ReissueRequest{Clinic: c.ID, Slug: c.Slug.String(), DisplayName: c.DisplayName})
+}
+
+// OwnerState says whether the clinic's first owner has joined, is still awaited or ran out of time.
+func (p *Provisioner) OwnerState(ctx context.Context, clinic ids.ID) (ports.OwnerState, error) {
+	if _, err := actor(ctx); err != nil {
+		return ports.OwnerState{}, err
+	}
+	if _, ok, err := p.Console.Find(ctx, clinic); err != nil {
+		return ports.OwnerState{}, fmt.Errorf("tenancy: read the clinic: %w", err)
+	} else if !ok {
+		return ports.OwnerState{}, ErrNotFound
+	}
+	return p.Identity.OwnerState(ctx, clinic)
 }

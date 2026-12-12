@@ -139,6 +139,11 @@ type Platform interface {
 	Provision(ctx context.Context, clinic ClinicID) (Provisioning, error)
 	// ProvisioningStatus shows where a clinic's setup stands without running anything.
 	ProvisioningStatus(ctx context.Context, clinic ClinicID) (Provisioning, error)
+	// ReissueOwnerInvitation makes a fresh link for the clinic's first owner (a zero invitation when they
+	// have joined). The link is returned once and cannot be read back.
+	ReissueOwnerInvitation(ctx context.Context, clinic ClinicID) (OwnerInvitation, error)
+	// OwnerState says whether the clinic's first owner has joined, is awaited or ran out of time.
+	OwnerState(ctx context.Context, clinic ClinicID) (OwnerState, error)
 }
 
 // Vault is the secrets store that holds the clinic keys; the Infisical adapter implements it. The key
@@ -172,6 +177,7 @@ const (
 	FactConsoleLogin          = ports.FactConsoleLogin
 	FactClinicCreateRequested = ports.FactClinicCreateRequested
 	FactClinicSetupRun        = ports.FactClinicSetupRun
+	FactClinicOwnerLinkIssued = ports.FactClinicOwnerLinkIssued
 )
 
 // Operators is who may use the console: the people allowed to operate the platform, listed by their
@@ -203,3 +209,22 @@ var ErrOperatorExists = postgres.ErrOperatorExists
 
 // ProvisionRequest is what Identity is given to set a clinic up.
 type ProvisionRequest = ports.ProvisionRequest
+
+// The owner's invitation as Identity returns it, a fresh-link request, and where the owner stands.
+type (
+	OwnerInvitation = ports.OwnerInvitation
+	ReissueRequest  = ports.ReissueRequest
+	OwnerState      = ports.OwnerState
+	OwnerStatus     = ports.OwnerStatus
+)
+
+// The owner's statuses.
+const (
+	OwnerNone    = ports.OwnerNone
+	OwnerWaiting = ports.OwnerWaiting
+	OwnerExpired = ports.OwnerExpired
+	OwnerJoined  = ports.OwnerJoined
+)
+
+// ErrNoOwnerInvitation is a reissue for a clinic whose setup never wrote an owner invitation.
+var ErrNoOwnerInvitation = ports.ErrNoOwnerInvitation

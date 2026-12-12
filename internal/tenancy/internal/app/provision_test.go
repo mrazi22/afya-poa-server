@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/platform/principal"
@@ -345,5 +346,99 @@ func TestAProvisionerNeedsItsNeighbours(t *testing.T) {
 		if _, err := app.NewProvisioner(p); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestTheOwnersLinkIsInTheAnswerOnceAndIsNeverKept(t *testing.T) {
+	r := newRig(t)
+	in := form("mercy-link")
+	res, err := r.prov.CreateClinic(r.operator(), in)
+	if err != nil || res.OwnerInvitation == nil || res.OwnerInvitation.Link == "" || res.OwnerInvitation.ExpiresAt.IsZero() {
+		t.Fatalf("CreateClinic = %+v, %v", res, err)
+	}
+	// Pressing Create again finds the work done: no second link, and nothing was asked of Identity.
+	again, err := r.prov.CreateClinic(r.operator(), in)
+	if err != nil || !again.Done || again.OwnerInvitation != nil || len(r.ident.Asked()) != 1 {
+		t.Errorf("repeat = %+v, %v; Identity asked %d times", again, err, len(r.ident.Asked()))
+	}
+	if st, err := r.prov.Status(r.operator(), in.ID); err != nil || st.OwnerInvitation != nil {
+		t.Errorf("Status shows a link: %+v, %v", st, err)
+	}
+
+	// A link made in a run that then failed at a later step is still in the answer: it exists nowhere else.
+	r2 := newRig(t)
+	r2.store.Break("FinishIdentity", errors.New("the database went away"))
+	in2 := form("mercy-late")
+	res2, err := r2.prov.CreateClinic(r2.operator(), in2)
+	if err != nil || res2.Failed == nil || res2.Failed.Step != domain.StepIdentity || res2.OwnerInvitation == nil {
+		t.Fatalf("a failure after the identity step: %+v, %v", res2, err)
+	}
+}
+
+func TestAnOwnerWhoHasJoinedGetsNoLink(t *testing.T) {
+	r := newRig(t)
+	in := form("mercy-joined")
+	r.ident.SetOwner(in.ID, ports.OwnerState{Status: ports.OwnerJoined})
+	res, err := r.prov.CreateClinic(r.operator(), in)
+	if err != nil || !res.Done || res.OwnerInvitation != nil {
+		t.Errorf("CreateClinic = %+v, %v", res, err)
+	}
+}
+
+func TestAFreshLinkAndTheOwnersStateAreForTheOperatorAndAClinicThatIsThere(t *testing.T) {
+	r := newRig(t)
+	id := r.create(t, "mercy-fresh")
+	inv, err := r.prov.ReissueOwnerInvitation(r.operator(), id)
+	if err != nil || inv.Link == "" {
+		t.Fatalf("ReissueOwnerInvitation = %+v, %v", inv, err)
+	}
+	if got := r.ident.Reissued(); len(got) != 1 || got[0].Clinic != id || got[0].Slug != "mercy-fresh" || got[0].DisplayName != "Mercy Clinic" {
+		t.Errorf("Identity was asked %+v", got)
+	}
+	r.ident.SetOwner(id, ports.OwnerState{Status: ports.OwnerJoined, At: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)})
+	if st, err := r.prov.OwnerState(r.operator(), id); err != nil || st.Status != ports.OwnerJoined {
+		t.Errorf("OwnerState = %+v, %v", st, err)
+	}
+	if got, err := r.prov.ReissueOwnerInvitation(r.operator(), id); err != nil || got.Link != "" {
+		t.Errorf("a link for an owner who joined: %+v, %v", got, err)
+	}
+	if _, err := r.prov.ReissueOwnerInvitation(r.operator(), ids.New()); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("a clinic that does not exist: %v", err)
+	}
+	if _, err := r.prov.OwnerState(r.operator(), ids.New()); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("the state of a clinic that does not exist: %v", err)
+	}
+	// An archived or deleted clinic is not given a link.
+	for _, st := range []domain.Status{domain.Archived, domain.Deleted} {
+		r.store.SetStatus(id, st, "")
+		if _, err := r.prov.ReissueOwnerInvitation(r.operator(), id); !errors.Is(err, app.ErrWrongState) {
+			t.Errorf("a link for a %s clinic: %v", st, err)
+		}
+	}
+	// Only the platform operator.
+	staff := principal.With(context.Background(), principal.Principal{Kind: principal.Staff, ID: ids.New(), Clinic: id})
+	for name, ctx := range map[string]context.Context{"nobody": context.Background(), "a staff member": staff} {
+		if _, err := r.prov.ReissueOwnerInvitation(ctx, id); !errors.Is(err, app.ErrNotAllowed) {
+			t.Errorf("%s asked for a link: %v", name, err)
+		}
+		if _, err := r.prov.OwnerState(ctx, id); !errors.Is(err, app.ErrNotAllowed) {
+			t.Errorf("%s read the state: %v", name, err)
+		}
+	}
+	if len(r.ident.Reissued()) != 2 { // the two above that were for the operator and a real clinic
+		t.Errorf("Identity was asked for %d links", len(r.ident.Reissued()))
+	}
+}
+
+func TestACluelessIdentityRefusalToReissueSaysSoInTenancysWords(t *testing.T) {
+	r := newRig(t)
+	in := form("mercy-never")
+	r.ident.Fail(errors.New("keycloak is down"))
+	if res, err := r.prov.CreateClinic(r.operator(), in); err != nil || res.Failed == nil {
+		t.Fatalf("CreateClinic = %+v, %v", res, err)
+	}
+	r.ident.Fail(nil)
+	if _, err := r.prov.ReissueOwnerInvitation(r.operator(), in.ID); !errors.Is(err, ports.ErrNoOwnerInvitation) {
+		t.Errorf("a clinic whose setup never wrote an invitation: %v", err)
 	}
 }

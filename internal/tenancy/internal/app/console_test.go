@@ -287,6 +287,9 @@ func TestSensitiveActionsNeedASecondFactorFromTheLastFifteenMinutes(t *testing.T
 	if _, err := r.c.Provision(ctx, ids.New()); !errors.Is(err, app.ErrStepUp) {
 		t.Errorf("provisioning with a stale second factor: %v", err)
 	}
+	if _, err := r.c.ReissueOwnerInvitation(ctx, ids.New()); !errors.Is(err, app.ErrStepUp) {
+		t.Errorf("a fresh owner link with a stale second factor: %v", err)
+	}
 	if n := len(r.facts.Recorded()); n != 1 { // the sign-in only
 		t.Errorf("%d entries, want just the sign-in", n)
 	}
@@ -401,6 +404,12 @@ func TestNothingRunsWithoutTheContextAuthenticateReturns(t *testing.T) {
 		if _, err := r.c.SetupStatus(ctx, ids.New()); !errors.Is(err, app.ErrNoConsoleSession) {
 			t.Errorf("%s, SetupStatus: %v", name, err)
 		}
+		if _, err := r.c.ReissueOwnerInvitation(ctx, ids.New()); !errors.Is(err, app.ErrNoConsoleSession) {
+			t.Errorf("%s, ReissueOwnerInvitation: %v", name, err)
+		}
+		if _, err := r.c.OwnerState(ctx, ids.New()); !errors.Is(err, app.ErrNoConsoleSession) {
+			t.Errorf("%s, OwnerState: %v", name, err)
+		}
 		if _, err := r.c.SignOut(ctx, "x"); !errors.Is(err, app.ErrNoConsoleSession) {
 			t.Errorf("%s, SignOut: %v", name, err)
 		}
@@ -469,5 +478,52 @@ func TestAContextWhoseCallerIsNotThePlatformOperatorRunsNothing(t *testing.T) {
 		if _, err := r.c.Health(principal.With(ctx, p)); !errors.Is(err, app.ErrNoConsoleSession) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestAFreshOwnerLinkIsOnTheTrailBeforeItIsMadeAndNeedsAClinic(t *testing.T) {
+	r := newConsoleRig(t)
+	ctx := r.session(t, r.signIn(t))
+	in := form("link")
+	if res, err := r.c.CreateClinic(ctx, in); err != nil || !res.Done || res.OwnerInvitation == nil {
+		t.Fatalf("CreateClinic = %+v, %v", res, err)
+	}
+	inv, err := r.c.ReissueOwnerInvitation(ctx, in.ID)
+	if err != nil || inv.Link == "" {
+		t.Fatalf("ReissueOwnerInvitation = %+v, %v", inv, err)
+	}
+	var issued int
+	for _, f := range r.facts.Recorded() {
+		if f.Fact == ports.FactClinicOwnerLinkIssued && f.Subject == (ports.Subject{Kind: "clinic", ID: in.ID}) && f.Principal.ID == r.op.ID {
+			issued++
+		}
+	}
+	if issued != 1 {
+		t.Errorf("%d entries for the fresh link, want 1", issued)
+	}
+	// A clinic that does not exist leaves no entry; an entry that cannot be written means no link.
+	before := len(r.facts.Recorded())
+	if _, err := r.c.ReissueOwnerInvitation(ctx, ids.New()); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("a clinic that does not exist: %v", err)
+	}
+	if n := len(r.facts.Recorded()); n != before {
+		t.Error("an entry was written for a clinic that does not exist")
+	}
+	r.facts.Err = errors.New("audit is down")
+	asked := len(r.ident.Reissued())
+	if _, err := r.c.ReissueOwnerInvitation(ctx, in.ID); err == nil {
+		t.Error("a link was made with no entry")
+	}
+	if len(r.ident.Reissued()) != asked {
+		t.Error("Identity was asked for a link although the entry failed")
+	}
+	r.facts.Err = nil
+	// Reading where the owner stands needs only the session and writes no entry.
+	n := len(r.facts.Recorded())
+	if st, err := r.c.OwnerState(ctx, in.ID); err != nil || st.Status != ports.OwnerWaiting {
+		t.Errorf("OwnerState = %+v, %v", st, err)
+	}
+	if len(r.facts.Recorded()) != n {
+		t.Error("reading the owner's state wrote an entry")
 	}
 }

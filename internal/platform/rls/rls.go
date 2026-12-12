@@ -259,6 +259,8 @@ var doorPolicies = []struct{ table, name, role, cmd, qual, check string }{
 	{"audit.entry", "platform_chain", "audit_platform", "INSERT", "", "(clinic_id = '00000000-0000-0000-0000-000000000000'::uuid)"},
 	{"identity.membership", "provisioner_read", "identity_provisioner", "SELECT", "((role = 'OWNER'::text) AND (revoked_at IS NULL))", ""},
 	{"identity.invitation", "provisioner_invite", "identity_provisioner", "INSERT", "", "(role = 'OWNER'::text)"},
+	{"identity.invitation", "provisioner_read", "identity_provisioner", "SELECT", "(role = 'OWNER'::text)", ""},
+	{"identity.invitation", "provisioner_void", "identity_provisioner", "UPDATE", "((role = 'OWNER'::text) AND (accepted_at IS NULL))", "(role = 'OWNER'::text)"},
 }
 
 // policyProblem returns what is wrong with one policy on a clinic table, or "" if it is fine.

@@ -209,6 +209,12 @@ func (s writeSide) Provision(ctx context.Context, c ClinicID) (Provisioning, err
 func (s writeSide) ProvisioningStatus(ctx context.Context, c ClinicID) (Provisioning, error) {
 	return s.p.Status(ctx, c)
 }
+func (s writeSide) ReissueOwnerInvitation(ctx context.Context, c ClinicID) (OwnerInvitation, error) {
+	return s.p.ReissueOwnerInvitation(ctx, c)
+}
+func (s writeSide) OwnerState(ctx context.Context, c ClinicID) (OwnerState, error) {
+	return s.p.OwnerState(ctx, c)
+}
 
 // off answers every call with ErrNotConfigured: a process that did not build a side cannot reach it
 // by mistake and be told "no such clinic" or, worse, "yes".
@@ -232,6 +238,12 @@ func (off) Provision(context.Context, ClinicID) (Provisioning, error) {
 }
 func (off) ProvisioningStatus(context.Context, ClinicID) (Provisioning, error) {
 	return Provisioning{}, ErrNotConfigured
+}
+func (off) ReissueOwnerInvitation(context.Context, ClinicID) (OwnerInvitation, error) {
+	return OwnerInvitation{}, ErrNotConfigured
+}
+func (off) OwnerState(context.Context, ClinicID) (OwnerState, error) {
+	return OwnerState{}, ErrNotConfigured
 }
 
 type operatorAdmin struct {

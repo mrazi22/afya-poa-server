@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,15 +59,27 @@ func (v *memVault) Get(_ context.Context, c ids.ID, version int) ([]byte, error)
 }
 
 type recordingIdentity struct {
-	mu    sync.Mutex
-	asked []tenancy.ProvisionRequest
+	mu       sync.Mutex
+	asked    []tenancy.ProvisionRequest
+	reissued []tenancy.ReissueRequest
 }
 
-func (r *recordingIdentity) ProvisionClinic(_ context.Context, q tenancy.ProvisionRequest) error {
+func (r *recordingIdentity) ProvisionClinic(_ context.Context, q tenancy.ProvisionRequest) (tenancy.OwnerInvitation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, q)
-	return nil
+	return tenancy.OwnerInvitation{}, nil
+}
+
+func (r *recordingIdentity) ReissueOwnerInvitation(_ context.Context, q tenancy.ReissueRequest) (tenancy.OwnerInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reissued = append(r.reissued, q)
+	return tenancy.OwnerInvitation{Link: "https://afyapoa.example/c/" + q.Slug + "/staff/accept?token=fresh", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (r *recordingIdentity) OwnerState(context.Context, ids.ID) (tenancy.OwnerState, error) {
+	return tenancy.OwnerState{}, nil
 }
 
 type tenancyEnv struct {

@@ -7,6 +7,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
@@ -98,9 +99,49 @@ type ProvisionRequest struct {
 	OwnerEmail  string
 }
 
-// Identity is what Tenancy asks of Identity when creating a clinic: its organisation in the
-// sign-in service, and the owner's invitation. Calling it twice for one clinic must not make two
-// organisations or send two invitations.
+// OwnerInvitation is the link the clinic's first owner opens to take the role. It exists only in the
+// answer that made it: Identity keeps a hash of the token, so the link cannot be read back, only
+// replaced. Nothing here logs or stores it.
+type OwnerInvitation struct {
+	Link      string
+	ExpiresAt time.Time
+}
+
+// OwnerStatus is where a clinic's first owner stands.
+type OwnerStatus string
+
+// The statuses.
+const (
+	OwnerNone    OwnerStatus = "none"
+	OwnerWaiting OwnerStatus = "waiting"
+	OwnerExpired OwnerStatus = "expired"
+	OwnerJoined  OwnerStatus = "joined"
+)
+
+// OwnerState is the owner's status and its time: when they joined, or when the waiting link runs out
+// or ran out. Zero for none.
+type OwnerState struct {
+	Status OwnerStatus
+	At     time.Time
+}
+
+// ReissueRequest is what a fresh link needs.
+type ReissueRequest struct {
+	Clinic      ids.ID
+	Slug        string
+	DisplayName string
+}
+
+// ErrNoOwnerInvitation is a reissue for a clinic whose setup never wrote an owner invitation.
+var ErrNoOwnerInvitation = errors.New("tenancy: the clinic has no owner invitation to issue again")
+
+// Identity is what Tenancy asks of Identity for a clinic: its organisation in the sign-in service and
+// the owner's invitation, a fresh link when the first is gone, and whether the owner has joined.
+// Calling ProvisionClinic twice for one clinic must not make two organisations; before the owner
+// joins it does write a fresh invitation each time, since a link cannot be recovered.
+// A zero OwnerInvitation means the owner has already joined.
 type Identity interface {
-	ProvisionClinic(ctx context.Context, r ProvisionRequest) error
+	ProvisionClinic(ctx context.Context, r ProvisionRequest) (OwnerInvitation, error)
+	ReissueOwnerInvitation(ctx context.Context, r ReissueRequest) (OwnerInvitation, error)
+	OwnerState(ctx context.Context, clinic ids.ID) (OwnerState, error)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/app"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
 	tenancyhttp "github.com/mrazi22/afya-poa-server/internal/tenancy/internal/http"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/ports"
 )
 
 const web = "https://console.afyapoa.example"
@@ -226,6 +227,8 @@ func TestEveryPlatformRouteNeedsASession(t *testing.T) {
 		{method: "POST", path: "/v1/platform/clinics", origin: web, body: "{}"},
 		{method: "GET", path: "/v1/platform/clinics/" + id},
 		{method: "POST", path: "/v1/platform/clinics/" + id + "/setup", origin: web},
+		{method: "GET", path: "/v1/platform/clinics/" + id + "/owner"},
+		{method: "POST", path: "/v1/platform/clinics/" + id + "/owner-invitation", origin: web},
 		{method: "GET", path: "/v1/platform/health"},
 		{method: "POST", path: "/auth/logout", origin: web},
 		{method: "GET", path: "/v1/platform/me", cookie: "not-a-session"},
@@ -337,6 +340,10 @@ func TestASensitiveActionAsksForTheSecondFactorAgain(t *testing.T) {
 	w = r.do(call{method: "POST", path: "/v1/platform/clinics/" + ids.New().String() + "/setup", cookie: cookie, origin: web})
 	if w.Code != nethttp.StatusForbidden || errCode(r.json(w)) != "step_up" {
 		t.Errorf("setup: %d %s", w.Code, w.Body.String())
+	}
+	w = r.do(call{method: "POST", path: "/v1/platform/clinics/" + ids.New().String() + "/owner-invitation", cookie: cookie, origin: web})
+	if w.Code != nethttp.StatusForbidden || errCode(r.json(w)) != "step_up" {
+		t.Errorf("a fresh owner link: %d %s", w.Code, w.Body.String())
 	}
 	// The page can still tell the operator why: me says the factor is stale.
 	w = r.do(call{method: "GET", path: "/v1/platform/me", cookie: cookie, header: map[string]string{"X-Afya-Background": "1"}})
@@ -458,5 +465,95 @@ func TestTheRoutesRefuseAnAddressThatIsNotHTTPS(t *testing.T) {
 		if _, err := tenancyhttp.ConsoleRoutes(nil, tenancyhttp.ConsoleConfig{WebBase: base}); err != nil {
 			t.Errorf("refused %q: %v", base, err)
 		}
+	}
+}
+
+func TestTheOwnersLinkIsShownOnceAndNeverCached(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := ids.New().String()
+	form := map[string]any{
+		"id": id, "slug": "mercy", "kind": "REAL", "legal_name": "Mercy Medical Services Ltd", "display_name": "Mercy Clinic",
+		"owner_email": "owner@mercy.example", "public_phone": "0722 000 000",
+	}
+	w := r.do(call{method: "POST", path: "/v1/platform/clinics", cookie: cookie, origin: web, body: form})
+	inv, _ := r.json(w)["owner_invitation"].(map[string]any)
+	link, _ := inv["link"].(string)
+	if w.Code != nethttp.StatusCreated || !strings.HasPrefix(link, "https://afya.test/c/mercy/staff/accept?token=") || inv["expires_at"] == "" {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("the answer with the link: Cache-Control %q", w.Header().Get("Cache-Control"))
+	}
+	// The link is in no log: the process logs request ids and errors, never an answer.
+	if strings.Contains(r.logs.String(), "token=") {
+		t.Error("the link was logged")
+	}
+	// Pressing the button again finds the work done: no link in the answer.
+	w = r.do(call{method: "POST", path: "/v1/platform/clinics", cookie: cookie, origin: web, body: form})
+	if _, has := r.json(w)["owner_invitation"]; has || w.Code != nethttp.StatusOK {
+		t.Errorf("again: %d %s", w.Code, w.Body.String())
+	}
+	// Nothing that reads a clinic shows a link.
+	for _, path := range []string{"/v1/platform/clinics/" + id, "/v1/platform/clinics", "/v1/platform/clinics/" + id + "/owner"} {
+		if g := r.do(call{method: "GET", path: path, cookie: cookie}); strings.Contains(g.Body.String(), "token=") || strings.Contains(g.Body.String(), "owner_invitation") {
+			t.Errorf("GET %s shows an owner link: %s", path, g.Body.String())
+		}
+	}
+}
+
+func TestAFreshLinkAndWhereTheOwnerStandsOverHTTP(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := ids.New()
+	form := map[string]any{
+		"id": id.String(), "slug": "mercy", "kind": "REAL", "legal_name": "Mercy Medical Services Ltd", "display_name": "Mercy Clinic",
+		"owner_email": "owner@mercy.example", "public_phone": "0722 000 000",
+	}
+	r.do(call{method: "POST", path: "/v1/platform/clinics", cookie: cookie, origin: web, body: form})
+
+	w := r.do(call{method: "GET", path: "/v1/platform/clinics/" + id.String() + "/owner", cookie: cookie})
+	if got := r.json(w); w.Code != 200 || got["status"] != "waiting" || got["at"] == nil {
+		t.Errorf("owner: %d %s", w.Code, w.Body.String())
+	}
+	w = r.do(call{method: "POST", path: "/v1/platform/clinics/" + id.String() + "/owner-invitation", cookie: cookie, origin: web})
+	inv, _ := r.json(w)["owner_invitation"].(map[string]any)
+	if w.Code != 200 || r.json(w)["joined"] != false || !strings.Contains(inv["link"].(string), "/c/mercy/staff/accept?token=") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("a fresh link: %d %s (Cache-Control %q)", w.Code, w.Body.String(), w.Header().Get("Cache-Control"))
+	}
+	// It is a change: it comes from the console's own origin.
+	if w := r.do(call{method: "POST", path: "/v1/platform/clinics/" + id.String() + "/owner-invitation", cookie: cookie, origin: "https://evil.example"}); w.Code != nethttp.StatusForbidden {
+		t.Errorf("another origin: %d", w.Code)
+	}
+
+	// An owner who joined: the answer says so and there is no link.
+	r.ident.SetOwner(id, ports.OwnerState{Status: ports.OwnerJoined, At: r.clock.Now()})
+	w = r.do(call{method: "POST", path: "/v1/platform/clinics/" + id.String() + "/owner-invitation", cookie: cookie, origin: web})
+	if got := r.json(w); w.Code != 200 || got["joined"] != true || got["owner_invitation"] != nil {
+		t.Errorf("joined: %d %s", w.Code, w.Body.String())
+	}
+	if got := r.json(r.do(call{method: "GET", path: "/v1/platform/clinics/" + id.String() + "/owner", cookie: cookie})); got["status"] != "joined" {
+		t.Errorf("owner state after joining: %v", got)
+	}
+
+	// A clinic that is not there, and one whose setup never wrote an invitation.
+	for _, c := range []call{
+		{method: "GET", path: "/v1/platform/clinics/" + ids.New().String() + "/owner", cookie: cookie},
+		{method: "POST", path: "/v1/platform/clinics/" + ids.New().String() + "/owner-invitation", cookie: cookie, origin: web},
+		{method: "GET", path: "/v1/platform/clinics/not-an-id/owner", cookie: cookie},
+	} {
+		if w := r.do(c); w.Code != nethttp.StatusNotFound || errCode(r.json(w)) != "not_found" {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+	r2 := newRig(t)
+	cookie2 := r2.signIn()
+	r2.ident.Fail(errors.New("keycloak is down"))
+	id2 := ids.New()
+	form["id"], form["slug"] = id2.String(), "never"
+	r2.do(call{method: "POST", path: "/v1/platform/clinics", cookie: cookie2, origin: web, body: form})
+	r2.ident.Fail(nil)
+	if w := r2.do(call{method: "POST", path: "/v1/platform/clinics/" + id2.String() + "/owner-invitation", cookie: cookie2, origin: web}); w.Code != nethttp.StatusConflict || errCode(r2.json(w)) != "no_invitation" {
+		t.Errorf("no invitation yet: %d %s", w.Code, w.Body.String())
 	}
 }

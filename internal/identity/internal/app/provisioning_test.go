@@ -11,6 +11,7 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/fake"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/app"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/domain"
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/ports"
 	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/platform/principal"
@@ -22,8 +23,32 @@ type recordingInvites struct {
 	mu       sync.Mutex
 	wrote    []domain.Invitation
 	sealed   [][]byte
+	reissued []domain.Invitation
 	hasOwner bool
+	state    ports.OwnerState
 	err      error
+}
+
+func (r *recordingInvites) ReinviteFirstOwner(_ context.Context, i domain.Invitation) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return false, r.err
+	}
+	if r.hasOwner {
+		return false, nil
+	}
+	if len(r.wrote) == 0 {
+		return false, ports.ErrNoOwnerInvitation
+	}
+	r.reissued = append(r.reissued, i)
+	return true, nil
+}
+
+func (r *recordingInvites) OwnerState(context.Context, ids.ID) (ports.OwnerState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state, r.err
 }
 
 func (r *recordingInvites) InviteFirstOwner(_ context.Context, i domain.Invitation, sealed []byte) (bool, error) {
@@ -203,7 +228,6 @@ func TestProvisioningRefusesMissingNeighboursAndABadWebAddress(t *testing.T) {
 	for name, mod := range map[string]func(*app.Provisioning){
 		"no invites":   func(p *app.Provisioning) { p.Invites = nil },
 		"no directory": func(p *app.Provisioning) { p.Directory = nil },
-		"no mailer":    func(p *app.Provisioning) { p.Mailer = nil },
 		"no sealer":    func(p *app.Provisioning) { p.Sealer = nil },
 		"no hasher":    func(p *app.Provisioning) { p.Secrets = app.Secrets{} },
 		"http address": func(p *app.Provisioning) { p.WebBase = "http://x.example" },
@@ -219,5 +243,100 @@ func TestProvisioningRefusesMissingNeighboursAndABadWebAddress(t *testing.T) {
 	local.WebBase = "http://localhost:3000"
 	if _, err := app.NewProvisioning(local); err != nil {
 		t.Errorf("localhost over http: %v", err)
+	}
+}
+
+// With no Mailer (Messaging is not built) the link goes back to the caller and nothing is mailed.
+func TestWithNoMailerTheLinkIsReturnedAndOnlyThenShownOnce(t *testing.T) {
+	r := newProvRig(t)
+	svc, err := app.NewProvisioning(app.Provisioning{
+		Invites: r.invites, Directory: r.dir, Sealer: r.sealer,
+		Secrets: app.Secrets{Hasher: hasher(t)}, Clock: clock.NewFake(staffStart), WebBase: "https://afyapoa.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clinic := ids.New()
+	got, err := svc.SetUpClinic(operator(), provReq(clinic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(got.Link)
+	if err != nil || u.Path != "/c/mercy/staff/accept" || len(u.Query().Get("token")) < 40 {
+		t.Fatalf("link = %q, %v", got.Link, err)
+	}
+	if !got.ExpiresAt.Equal(r.invites.wrote[0].ExpiresAt) {
+		t.Errorf("expires %v, stored %v", got.ExpiresAt, r.invites.wrote[0].ExpiresAt)
+	}
+	// What is stored is a hash that is not the token: the link cannot be recovered from the database.
+	if strings.Contains(string(r.invites.wrote[0].TokenHash), u.Query().Get("token")) {
+		t.Error("the token is stored in the clear")
+	}
+	if len(r.mail.Sent) != 0 {
+		t.Errorf("%d mails sent with no mailer", len(r.mail.Sent))
+	}
+	// An owner who has joined needs no link: a zero invitation, nothing written.
+	r.invites.hasOwner = true
+	if again, err := svc.SetUpClinic(operator(), provReq(clinic)); err != nil || again.Link != "" || len(r.invites.wrote) != 1 {
+		t.Errorf("owner joined: %+v, %v, %d written", again, err, len(r.invites.wrote))
+	}
+}
+
+func TestAFreshLinkForTheFirstOwnerIsMadeWithoutTheAddress(t *testing.T) {
+	r := newProvRig(t)
+	clinic := ids.New()
+	req := app.ReissueRequest{Clinic: clinic, Slug: "mercy", DisplayName: "Mercy Clinic"}
+	// Before the clinic's setup wrote an invitation there is nothing to copy the address from.
+	if _, err := r.svc.ReissueOwnerInvitation(operator(), req); !errors.Is(err, ports.ErrNoOwnerInvitation) {
+		t.Fatalf("no first invitation: %v", err)
+	}
+	first, err := r.svc.SetUpClinic(operator(), provReq(clinic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.svc.ReissueOwnerInvitation(operator(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Link == "" || second.Link == first.Link {
+		t.Errorf("first %q, second %q: want two different links", first.Link, second.Link)
+	}
+	u, _ := url.Parse(second.Link)
+	if u.Path != "/c/mercy/staff/accept" || len(u.Query().Get("token")) < 40 {
+		t.Errorf("link = %q", second.Link)
+	}
+	re := r.invites.reissued[0]
+	if re.Clinic != clinic || re.Role != domain.Owner || len(re.TokenHash) != 32 || re.InvitedBy.IsZero() || !re.ExpiresAt.Equal(second.ExpiresAt) {
+		t.Errorf("reissued = %+v", re)
+	}
+	if len(r.mail.Sent) != 1 { // only the first, from the set-up; a fresh link is the operator's to pass on
+		t.Errorf("%d mails sent", len(r.mail.Sent))
+	}
+	r.invites.hasOwner = true
+	if got, err := r.svc.ReissueOwnerInvitation(operator(), req); err != nil || got.Link != "" || len(r.invites.reissued) != 1 {
+		t.Errorf("owner joined: %+v, %v", got, err)
+	}
+}
+
+func TestOnlyThePlatformOperatorReissuesOrReadsTheOwnersState(t *testing.T) {
+	r := newProvRig(t)
+	clinic := ids.New()
+	for name, ctx := range map[string]context.Context{
+		"nobody":         context.Background(),
+		"a staff member": principal.With(context.Background(), principal.Principal{Kind: principal.Staff, ID: ids.New(), Clinic: clinic}),
+	} {
+		if _, err := r.svc.ReissueOwnerInvitation(ctx, app.ReissueRequest{Clinic: clinic, Slug: "mercy"}); !errors.Is(err, app.ErrNotPlatform) {
+			t.Errorf("%s reissued: %v", name, err)
+		}
+		if _, err := r.svc.OwnerState(ctx, clinic); !errors.Is(err, app.ErrNotPlatform) {
+			t.Errorf("%s read the state: %v", name, err)
+		}
+	}
+	if len(r.invites.reissued) != 0 {
+		t.Error("a link was made for someone who is not the operator")
+	}
+	r.invites.state = ports.OwnerState{Status: ports.OwnerJoined}
+	if st, err := r.svc.OwnerState(operator(), clinic); err != nil || st.Status != ports.OwnerJoined {
+		t.Errorf("state = %+v, %v", st, err)
 	}
 }

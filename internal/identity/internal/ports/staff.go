@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/domain"
@@ -120,6 +121,37 @@ type InvitationMessage struct {
 // already has an active owner.
 type OwnerInvites interface {
 	InviteFirstOwner(ctx context.Context, inv domain.Invitation, emailSealed []byte) (bool, error)
+	// ReinviteFirstOwner writes a fresh OWNER invitation that takes the sealed address of the clinic's
+	// latest one. False, writing nothing, when the clinic has an active owner; ErrNoOwnerInvitation when
+	// it never had an invitation to copy.
+	ReinviteFirstOwner(ctx context.Context, inv domain.Invitation) (bool, error)
+	// OwnerState says where the clinic's first owner stands.
+	OwnerState(ctx context.Context, clinic ids.ID) (OwnerState, error)
+}
+
+// ErrNoOwnerInvitation is a reissue for a clinic that never had an OWNER invitation.
+var ErrNoOwnerInvitation = errors.New("identity: the clinic has no owner invitation to issue again")
+
+// OwnerStatus is where a clinic's first owner stands.
+type OwnerStatus string
+
+// The statuses.
+const (
+	// OwnerNone: no invitation was ever written.
+	OwnerNone OwnerStatus = "none"
+	// OwnerWaiting: a link is out and has not been used or run out.
+	OwnerWaiting OwnerStatus = "waiting"
+	// OwnerExpired: the latest link ran out (or was used and the owner was removed); a new one is needed.
+	OwnerExpired OwnerStatus = "expired"
+	// OwnerJoined: an owner has accepted and holds the role.
+	OwnerJoined OwnerStatus = "joined"
+)
+
+// OwnerState is the owner's status and the time that goes with it: when they joined, or when the
+// waiting link runs out or ran out. Zero for none.
+type OwnerState struct {
+	Status OwnerStatus
+	At     time.Time
 }
 
 // StaffMailer is what Identity needs from Messaging to invite people.

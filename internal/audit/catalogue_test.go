@@ -190,7 +190,7 @@ func TestActionsLiveInTheirModulesFile(t *testing.T) {
 	}
 }
 
-// TestTenancyConsoleActionsAreInTheCatalogue pins the three actions of the console: PLATFORM entries
+// TestTenancyConsoleActionsAreInTheCatalogue pins the four actions of the console: PLATFORM entries
 // of the platform's own chain, kept like financial records, that fail closed.
 func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 	for _, tc := range []struct {
@@ -201,6 +201,7 @@ func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 		{TenancyConsoleLoginSucceeded, "tenancy.console.login.succeeded", "session"},
 		{TenancyClinicCreateRequested, "tenancy.clinic.create_requested", "clinic"},
 		{TenancyClinicSetupRun, "tenancy.clinic.setup_run", "clinic"},
+		{TenancyClinicOwnerLinkIssued, "tenancy.clinic.owner_link_issued", "clinic"},
 	} {
 		def, ok := catalogue.Lookup(tc.key)
 		if !ok {

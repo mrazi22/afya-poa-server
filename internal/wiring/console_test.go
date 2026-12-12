@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -401,5 +402,34 @@ func TestAConsoleBuiltWithoutSignInHasNoRoutesButKeepsItsOperators(t *testing.T)
 	}
 	if _, err := wiring.Tenancy(wiring.TenancyDeps{Vault: &memVault{}, Console: &tenancy.ConsoleDeps{Pool: asRole(t, "console_role"), SignIn: &tenancy.SignInDeps{}}}); err == nil {
 		t.Error("a half-given sign-in started")
+	}
+}
+
+// A fresh owner link is an operator's action on the platform's chain, written before the link is made.
+func TestAFreshOwnerLinkIsOnThePlatformChainBeforeItIsMade(t *testing.T) {
+	e := newConsoleEnv(t)
+	subject := newSubject()
+	op := e.addOperator(subject)
+	cookie, problem := e.signIn(subject, time.Now(), true)
+	if cookie == "" {
+		t.Fatalf("sign-in refused: %q", problem)
+	}
+	id := ids.New()
+	t.Cleanup(func() { (&tenancyEnv{t: t, owner: e.owner}).remove(id) })
+	form := map[string]any{
+		"id": id.String(), "slug": "link-" + id.String()[24:], "kind": "REAL", "legal_name": "Mercy Medical Services Ltd",
+		"display_name": "Mercy Clinic", "owner_email": "owner@mercy.example", "public_phone": "0722 000 000",
+	}
+	if created := e.do("POST", "/v1/platform/clinics", cookie, form); created.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", created.Code, created.Body.String())
+	}
+	got := e.do("POST", "/v1/platform/clinics/"+id.String()+"/owner-invitation", cookie, nil)
+	inv, _ := got.json(t)["owner_invitation"].(map[string]any)
+	if got.Code != 200 || !strings.Contains(fmt.Sprint(inv["link"]), "/staff/accept?token=fresh") || got.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("a fresh link: %d %s", got.Code, got.Body.String())
+	}
+	trail := e.platformTrail(op)
+	if len(trail) != 3 || trail[2].Action != "tenancy.clinic.owner_link_issued" || trail[2].SubjectKind != "clinic" || trail[2].Subject == nil || *trail[2].Subject != id {
+		t.Fatalf("the trail: %+v", trail)
 	}
 }

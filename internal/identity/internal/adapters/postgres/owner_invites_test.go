@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/postgres"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/domain"
+	"github.com/mrazi22/afya-poa-server/internal/identity/internal/ports"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 )
 
@@ -115,6 +117,7 @@ func TestTheConsoleRoleHasNothingElseInIdentity(t *testing.T) {
 		"read staff":          `SELECT count(*) FROM identity.staff_user`,
 		"read sessions":       `SELECT count(*) FROM identity.staff_session`,
 		"insert an invite":    `INSERT INTO identity.invitation (id, clinic_id, email_hash, email_enc, role, token_hash, invited_by, expires_at, created_at) VALUES (gen_random_uuid(), gen_random_uuid(), '\x00', '\x00', 'OWNER', '\x00', gen_random_uuid(), now() + interval '1 day', now())`,
+		"void an invitation":  `UPDATE identity.invitation SET expires_at = created_at + interval '1 microsecond'`,
 		"make someone owner":  `INSERT INTO identity.membership (user_id, clinic_id, role) VALUES (gen_random_uuid(), gen_random_uuid(), 'OWNER')`,
 		"patient sign-in":     `SELECT count(*) FROM identity.otp_challenge`,
 		"another door's rows": `SELECT * FROM identity.clinics_of(gen_random_uuid())`,
@@ -135,5 +138,164 @@ func TestTheConsoleRoleHasNothingElseInIdentity(t *testing.T) {
 	e := newEnv(t)
 	if err := e.app.QueryRow(ctx, `SELECT identity.invite_first_owner(gen_random_uuid(), gen_random_uuid(), '\x00', '\x00', '\x00', gen_random_uuid(), now(), now() + interval '1 day')`).Scan(&wrote); err == nil {
 		t.Error("the API role called the console's door")
+	}
+}
+
+// addActiveOwner gives the clinic an owner the way acceptance does, for the tests of the door.
+func addActiveOwner(t *testing.T, e env, clinic ids.ID) {
+	t.Helper()
+	ctx := context.Background()
+	user := ids.New()
+	if _, err := e.owner.Exec(ctx, `INSERT INTO identity.staff_user (id, keycloak_sub, display_name, email_hash, email_enc, status, created_at, last_login_at)
+		VALUES ($1, $2, 'Owner', $3, $4, 'ACTIVE', now(), now())`, user, "test-"+user.String(), bytes.Repeat([]byte{9}, 32), []byte("x")); err != nil {
+		t.Skipf("the staff_user columns changed; the test needs updating: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.owner.Exec(ctx, `DELETE FROM identity.membership WHERE clinic_id = $1`, clinic)
+		_, _ = e.owner.Exec(ctx, `DELETE FROM identity.staff_user WHERE id = $1`, user)
+	})
+	if _, err := e.owner.Exec(ctx, `INSERT INTO identity.membership (user_id, clinic_id, role) VALUES ($1, $2, 'OWNER')`, user, clinic); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func liveLinks(t *testing.T, e env, clinic ids.ID) int {
+	t.Helper()
+	var n int
+	if err := e.owner.QueryRow(context.Background(),
+		`SELECT count(*) FROM identity.invitation WHERE clinic_id = $1 AND accepted_at IS NULL AND expires_at > now()`, clinic).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestAFreshOwnerLinkReplacesTheEarlierOnesAndCopiesTheAddress(t *testing.T) {
+	e := newEnv(t)
+	door := &postgres.OwnerInvites{Pool: asConsole(t)}
+	ctx := context.Background()
+	clinic := ids.New()
+	t.Cleanup(func() { _, _ = e.owner.Exec(ctx, `DELETE FROM identity.invitation WHERE clinic_id = $1`, clinic) })
+
+	// There is nothing to copy the address from yet.
+	if _, err := door.ReinviteFirstOwner(ctx, domain.NewInvitation(ids.New(), clinic, nil, domain.Owner, bytes.Repeat([]byte{2}, 32), ids.New(), time.Now())); !errors.Is(err, ports.ErrNoOwnerInvitation) {
+		t.Fatalf("a fresh link for a clinic with no invitation: %v", err)
+	}
+
+	// Written an hour ago, a minute apart, so a voided link (its end just after its start) is in the past.
+	now := time.Now().UTC().Add(-time.Hour)
+	first := domain.NewInvitation(ids.New(), clinic, bytes.Repeat([]byte{1}, 32), domain.Owner, bytes.Repeat([]byte{2}, 32), ids.New(), now)
+	if wrote, err := door.InviteFirstOwner(ctx, first, []byte("sealed-address")); err != nil || !wrote {
+		t.Fatalf("first: %v, %v", wrote, err)
+	}
+	second := domain.NewInvitation(ids.New(), clinic, nil, domain.Owner, bytes.Repeat([]byte{3}, 32), ids.New(), now.Add(time.Minute))
+	if wrote, err := door.ReinviteFirstOwner(ctx, second); err != nil || !wrote {
+		t.Fatalf("second: %v, %v", wrote, err)
+	}
+	var hash, enc []byte
+	if err := e.owner.QueryRow(ctx, `SELECT email_hash, email_enc FROM identity.invitation WHERE id = $1`, second.ID).Scan(&hash, &enc); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(hash, bytes.Repeat([]byte{1}, 32)) || string(enc) != "sealed-address" {
+		t.Errorf("the fresh invitation carries %x / %q, want the first one's address", hash[:2], enc)
+	}
+	// Only the newest link is live: the first one's end moved to just after its start.
+	if n := liveLinks(t, e, clinic); n != 1 {
+		t.Errorf("%d live links after a fresh one, want 1", n)
+	}
+	var voided bool
+	_ = e.owner.QueryRow(ctx, `SELECT expires_at = created_at + interval '1 microsecond' FROM identity.invitation WHERE id = $1`, first.ID).Scan(&voided)
+	if !voided {
+		t.Error("the first invitation was not voided")
+	}
+	// A new set-up call (the retry) replaces the link the same way.
+	third := domain.NewInvitation(ids.New(), clinic, bytes.Repeat([]byte{1}, 32), domain.Owner, bytes.Repeat([]byte{4}, 32), ids.New(), now.Add(2*time.Minute))
+	if _, err := door.InviteFirstOwner(ctx, third, []byte("sealed-address")); err != nil {
+		t.Fatal(err)
+	}
+	if n := liveLinks(t, e, clinic); n != 1 {
+		t.Errorf("%d live links after a retried set-up, want 1", n)
+	}
+
+	// A used invitation is left alone: it is the record of how the owner joined.
+	if _, err := e.owner.Exec(ctx, `UPDATE identity.invitation SET accepted_at = now() WHERE id = $1`, third.ID); err != nil {
+		t.Fatal(err)
+	}
+	var expiresBefore time.Time
+	_ = e.owner.QueryRow(ctx, `SELECT expires_at FROM identity.invitation WHERE id = $1`, third.ID).Scan(&expiresBefore)
+	fourth := domain.NewInvitation(ids.New(), clinic, nil, domain.Owner, bytes.Repeat([]byte{5}, 32), ids.New(), now.Add(3*time.Minute))
+	if _, err := door.ReinviteFirstOwner(ctx, fourth); err != nil {
+		t.Fatal(err)
+	}
+	var expiresAfter time.Time
+	_ = e.owner.QueryRow(ctx, `SELECT expires_at FROM identity.invitation WHERE id = $1`, third.ID).Scan(&expiresAfter)
+	if !expiresAfter.Equal(expiresBefore) {
+		t.Error("a used invitation was changed")
+	}
+
+	// Once an owner holds the role nothing is written and nothing is voided.
+	addActiveOwner(t, e, clinic)
+	before := liveLinks(t, e, clinic)
+	fifth := domain.NewInvitation(ids.New(), clinic, nil, domain.Owner, bytes.Repeat([]byte{6}, 32), ids.New(), now.Add(4*time.Minute))
+	if wrote, err := door.ReinviteFirstOwner(ctx, fifth); err != nil || wrote {
+		t.Errorf("a fresh link for an owner who joined: %v, %v", wrote, err)
+	}
+	if liveLinks(t, e, clinic) != before {
+		t.Error("links changed for a clinic whose owner joined")
+	}
+	// The adapter refuses any other role before the database is asked.
+	other := fifth
+	other.Role = domain.Admin
+	if _, err := door.ReinviteFirstOwner(ctx, other); err == nil {
+		t.Error("a fresh link was made for an admin")
+	}
+}
+
+func TestTheConsoleSeesWhereTheFirstOwnerStands(t *testing.T) {
+	e := newEnv(t)
+	door := &postgres.OwnerInvites{Pool: asConsole(t)}
+	ctx := context.Background()
+	clinic := ids.New()
+	t.Cleanup(func() { _, _ = e.owner.Exec(ctx, `DELETE FROM identity.invitation WHERE clinic_id = $1`, clinic) })
+
+	state := func() ports.OwnerState {
+		t.Helper()
+		st, err := door.OwnerState(ctx, clinic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if st := state(); st.Status != ports.OwnerNone || !st.At.IsZero() {
+		t.Errorf("no invitation: %+v", st)
+	}
+	now := time.Now().UTC()
+	inv := domain.NewInvitation(ids.New(), clinic, bytes.Repeat([]byte{1}, 32), domain.Owner, bytes.Repeat([]byte{2}, 32), ids.New(), now)
+	if _, err := door.InviteFirstOwner(ctx, inv, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if st := state(); st.Status != ports.OwnerWaiting || st.At.Sub(inv.ExpiresAt).Abs() > time.Second {
+		t.Errorf("a link is out: %+v (ends %v)", st, inv.ExpiresAt)
+	}
+	// The link ran out.
+	if _, err := e.owner.Exec(ctx, `UPDATE identity.invitation SET created_at = now() - interval '9 days', expires_at = now() - interval '2 days' WHERE id = $1`, inv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := state(); st.Status != ports.OwnerExpired {
+		t.Errorf("an expired link: %+v", st)
+	}
+	// It was used but the owner has since been removed: a fresh link is needed too.
+	if _, err := e.owner.Exec(ctx, `UPDATE identity.invitation SET accepted_at = now() - interval '8 days', expires_at = now() + interval '1 day' WHERE id = $1`, inv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := state(); st.Status != ports.OwnerExpired {
+		t.Errorf("a used link and no owner: %+v", st)
+	}
+	addActiveOwner(t, e, clinic)
+	if st := state(); st.Status != ports.OwnerJoined || time.Since(st.At) > time.Minute {
+		t.Errorf("an owner who joined: %+v", st)
+	}
+	// Another clinic's invitation is not this one's.
+	if st, err := door.OwnerState(ctx, ids.New()); err != nil || st.Status != ports.OwnerNone {
+		t.Errorf("another clinic: %+v, %v", st, err)
 	}
 }
