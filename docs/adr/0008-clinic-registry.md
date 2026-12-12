@@ -47,7 +47,7 @@ Only a platform principal with a non-zero id may create or run a clinic's steps 
 
 ### Clinic keys
 
-One AES-256 key per clinic and version, in Infisical (`CLINIC_KEY_<id>_V<n>`, base64), through the `Vault` port and the adapter in `adapters/infisical` (v4 secrets API, Universal Auth). The adapter never relies on what a second create answers (the documentation does not say): it reads, creates, and on failure reads again. The key is never in an error, log or URL. Tenancy hands out keys with a 10-minute in-memory cache but checks the registry's record (a DESTROYED version stops at once) on every call.
+One AES-256 key per clinic and version, in Infisical (`CLINIC_KEY_<id>_V<n>`, base64), through the `Vault` port and the adapter in `adapters/infisical` (v3 raw secrets API, Universal Auth; it was written as v4 from the documentation and corrected against the real server, ADR 0011). The adapter never relies on what a second create answers (the documentation does not say): it reads, creates, and on failure reads again. The key is never in an error, log or URL. Tenancy hands out keys with a 10-minute in-memory cache but checks the registry's record (a DESTROYED version stops at once) on every call.
 
 `internal/platform/crypto.Sealer` seals with them: `format(1) | key version(4) | nonce(12) | ciphertext+tag`, with the header and the clinic id authenticated, so a value moved to another clinic's row, a flipped bit or a relabelled version does not open, and a version-1 value still opens after version 2 becomes current. `wiring.ClinicSealer` is Identity's `Sealer`, and `wiring.TenancyClinics` is its `Clinics` (unknown clinic: closed, not an error; an outage is an error). The code budget Identity gets is still its default number; the console sets it later.
 

@@ -19,7 +19,8 @@ between Infisical versions.
    in the `dev` environment (Developer is enough).
 
 Keep the three values (project id, client id, client secret) somewhere private. Do not put them in the
-repository or in `.env.example`. To run the test of the real adapter, set them in your own shell:
+repository or in `.env.example`. To run the test of the real adapter, set them in your own shell (or load
+them from a file kept outside the repository):
 
 ```powershell
 $env:TEST_INFISICAL_URL = "http://localhost:8200"
@@ -29,6 +30,10 @@ $env:TEST_INFISICAL_CLIENT_SECRET = "<client secret>"
 $env:TEST_INFISICAL_ENV = "dev"
 go test ./internal/tenancy/internal/adapters/infisical/ -run Real -count=1 -v
 ```
+
+With `TEST_KEYCLOAK_URL=http://localhost:8180` also set, `go test ./internal/wiring/ -run RealInfisical` sets a
+clinic up with both real services. The adapter uses `/api/v3/secrets/raw/{name}`; the `latest-postgres` image
+has no v4 route.
 
 The console process reads the same values as `INFISICAL_URL`, `INFISICAL_PROJECT_ID`,
 `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET` and `INFISICAL_ENVIRONMENT` (see `.env.example`).

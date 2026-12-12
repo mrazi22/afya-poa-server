@@ -1,5 +1,5 @@
 // Package infisical keeps the clinic keys in Infisical (design: Tenancy_Console v0.4, item 15). It
-// implements ports.Vault over Infisical's HTTP API (v4 secrets endpoints, Universal Auth login).
+// implements ports.Vault over Infisical's HTTP API (v3 raw secrets endpoints, Universal Auth login).
 //
 // A clinic key is 32 random bytes, stored as one secret per clinic and version, named
 // CLINIC_KEY_<clinic id, 32 hex>_V<version>, with the value base64 encoded. The key is never put in
@@ -86,12 +86,12 @@ func (v *Vault) Get(ctx context.Context, clinic ids.ID, version int) ([]byte, er
 	if version < 1 {
 		return nil, ports.ErrKeyNotFound
 	}
-	status, body, err := v.do(ctx, http.MethodGet, "/api/v4/secrets/"+SecretName(clinic, version)+"?"+v.query().Encode(), nil)
+	status, body, err := v.do(ctx, http.MethodGet, "/api/v3/secrets/raw/"+SecretName(clinic, version)+"?"+v.query().Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
 	switch {
-	case status == http.StatusNotFound:
+	case status == http.StatusNotFound && isSecretNotFound(body):
 		return nil, ports.ErrKeyNotFound
 	case status != http.StatusOK:
 		return nil, statusError("read a key", status, body)
@@ -128,7 +128,7 @@ func (v *Vault) Create(ctx context.Context, clinic ids.ID, version int) error {
 		return fmt.Errorf("infisical: make a key: %w", err)
 	}
 	payload, err := json.Marshal(map[string]string{
-		"projectId":   v.cfg.ProjectID,
+		"workspaceId": v.cfg.ProjectID,
 		"environment": v.cfg.Environment,
 		"secretPath":  v.cfg.SecretPath,
 		"secretValue": base64.StdEncoding.EncodeToString(key),
@@ -137,7 +137,7 @@ func (v *Vault) Create(ctx context.Context, clinic ids.ID, version int) error {
 	if err != nil {
 		return err
 	}
-	status, body, postErr := v.do(ctx, http.MethodPost, "/api/v4/secrets/"+SecretName(clinic, version), payload)
+	status, body, postErr := v.do(ctx, http.MethodPost, "/api/v3/secrets/raw/"+SecretName(clinic, version), payload)
 	if postErr == nil && status >= 200 && status < 300 {
 		return nil
 	}
@@ -151,8 +151,20 @@ func (v *Vault) Create(ctx context.Context, clinic ids.ID, version int) error {
 	return statusError("create a key", status, body)
 }
 
+// isSecretNotFound tells "this secret does not exist" from the other 404s Infisical gives: an unknown
+// route (a server without this API version), a folder or environment that is not there, a project that
+// is not there. Those are mistakes in the setup and must not read as "make the key": the real server's
+// words for a missing secret are "Secret with name '...' not found".
+func isSecretNotFound(body []byte) bool {
+	var m struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &m)
+	return strings.HasPrefix(m.Message, "Secret with name ") && strings.HasSuffix(m.Message, " not found")
+}
+
 func (v *Vault) query() url.Values {
-	return url.Values{"projectId": {v.cfg.ProjectID}, "environment": {v.cfg.Environment}, "secretPath": {v.cfg.SecretPath}}
+	return url.Values{"workspaceId": {v.cfg.ProjectID}, "environment": {v.cfg.Environment}, "secretPath": {v.cfg.SecretPath}}
 }
 
 // statusError describes a refusal without echoing the body, which is the server's text and is not
