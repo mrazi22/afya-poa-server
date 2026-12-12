@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,16 +61,16 @@ func (f *fakeInfisical) handler() http.Handler {
 			write(401, map[string]string{"message": "no token"})
 			return
 		}
-		name := strings.TrimPrefix(r.URL.Path, "/api/v4/secrets/")
+		name := strings.TrimPrefix(r.URL.Path, "/api/v3/secrets/raw/")
 		switch r.Method {
 		case http.MethodGet:
-			if r.URL.Query().Get("projectId") != "proj" || r.URL.Query().Get("environment") != "prod" || r.URL.Query().Get("secretPath") != "/keys" {
+			if r.URL.Query().Get("workspaceId") != "proj" || r.URL.Query().Get("environment") != "prod" || r.URL.Query().Get("secretPath") != "/keys" {
 				write(400, map[string]string{"message": "wrong scope"})
 				return
 			}
 			v, ok := f.secrets[name]
 			if !ok {
-				write(404, map[string]string{"message": "Secret not found"})
+				write(404, map[string]string{"message": "Secret with name '" + name + "' not found", "error": "NotFound"})
 				return
 			}
 			write(200, map[string]any{"secret": map[string]string{"secretKey": name, "secretValue": v}})
@@ -86,7 +87,7 @@ func (f *fakeInfisical) handler() http.Handler {
 				write(400, map[string]string{"message": "already exists"})
 				return
 			}
-			if in["projectId"] != "proj" || in["environment"] != "prod" || in["secretPath"] != "/keys" {
+			if in["workspaceId"] != "proj" || in["environment"] != "prod" || in["secretPath"] != "/keys" {
 				write(400, map[string]string{"message": "wrong scope"})
 				return
 			}
@@ -171,6 +172,39 @@ func TestManyCreatesAtOnceLeaveOneKeyAndNoErrors(t *testing.T) {
 	wg.Wait()
 	if len(f.secrets) != 1 {
 		t.Errorf("%d secrets", len(f.secrets))
+	}
+}
+
+// Other 404s the real server gives are not "the key does not exist": an unknown route, an environment
+// or folder that is missing, a wrong project. Reading them as a missing key would make Create write
+// into the wrong place or hide a setup mistake.
+func TestADifferentNotFoundIsAnErrorNotAMissingKey(t *testing.T) {
+	for name, msg := range map[string]string{
+		"route":       "Route GET:/api/v3/secrets/raw/X not found",
+		"environment": "Folder with path '/' in environment with slug 'nosuch' not found",
+		"project":     "Project with ID '0' not found during bot lookup. Are you sure you are using the correct project ID?",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/login") {
+					_, _ = w.Write([]byte(`{"accessToken":"tok1","expiresIn":3600}`))
+					return
+				}
+				w.WriteHeader(404)
+				_, _ = w.Write([]byte(`{"message":` + strconv.Quote(msg) + `}`))
+			}))
+			defer srv.Close()
+			v, err := infisical.New(infisical.Config{BaseURL: srv.URL, ClientID: "c", ClientSecret: "s", ProjectID: "proj", Environment: "prod", SecretPath: "/keys"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := v.Get(context.Background(), ids.New(), 1); err == nil || errors.Is(err, ports.ErrKeyNotFound) {
+				t.Errorf("Get = %v, want an error that is not ErrKeyNotFound", err)
+			}
+			if err := v.Create(context.Background(), ids.New(), 1); err == nil {
+				t.Error("Create wrote a key although the place it would go is not there")
+			}
+		})
 	}
 }
 

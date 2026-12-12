@@ -28,12 +28,18 @@ Tested on the real database: the door writes only an OWNER invitation, writes no
 
 ## Infisical
 
-The development stack has Infisical (`task up:infisical`, profile `infisical`, with its own Postgres and Redis; the image is about 2.5 GB). Infisical has no seed file, so the first start needs a person to make the login, a project and a machine identity, which are credentials I must not make or handle: `deploy/dev/infisical/README.md` lists the steps, and the opt-in `TestAgainstARealInfisical` runs once the values are in the shell. The adapter has therefore still only been exercised against its fake until that is done.
+The development stack has Infisical (`task up:infisical`, profile `infisical`, with its own Postgres and Redis; the image is about 2.5 GB). Infisical has no seed file, so the login, a project and a machine identity were made by hand in its web page (`deploy/dev/infisical/README.md`); the project id, client id and client secret are kept in a file outside the repository and read by the opt-in tests as `TEST_INFISICAL_*`.
+
+Run against the real server (follow-up to the first version of this ADR):
+
+- **The adapter was calling a route this Infisical does not have.** It used `/api/v4/secrets/{name}` with `projectId`, written from the documentation. The server in the `latest-postgres` image has no v4 secrets API; the working route is `/api/v3/secrets/raw/{name}` with `workspaceId` (the project id). Universal Auth login (`/api/v1/auth/universal-auth/login`) was right. The adapter and its fake now use the v3 raw route.
+- **That mistake had hidden itself.** The adapter read any 404 as "the key does not exist", so a missing route looked like a missing key and the first read of the real test passed; only the create failed. The real server gives four different 404s: a missing secret ("Secret with name '...' not found"), a missing route, an environment or folder that is not there, and a project that is not there. Only the first now means "make the key"; the others are errors, so a setup mistake can no longer pass as an empty store (a test for each, and the check was mutation-tested).
+- **Verified:** the adapter's create, read, and second-create-keeps-the-first-key against the real server, and a clinic set up through the console's saga with the real Keycloak and the real Infisical together (the key is made in Infisical, the organisation in Keycloak, the owner's invitation written). The tests skip unless the `TEST_INFISICAL_*` values are set.
+- **Still not verified:** the production Infisical (its version may differ, so check the route there when it exists), token renewal against a real expiry, and the project-level role: the machine identity has the Developer role, and the narrowest role that can create and read secrets in one environment has not been worked out.
 
 ## Not verified, and not done
 
 - **No mail is sent.** The owner's invitation is written and the Keycloak organisation is made, but delivering the mail is Messaging's, which is not built. The console process uses a stand-in that refuses, so a clinic created through it stops at PENDING_SETUP with its identity step failed, and a retry writes a fresh invitation (the earlier link would have worked but nobody received it). With a recording mailer the whole saga completes (tested). What delivers the mail (the Messaging module, an SMTP adapter, or showing the link to the operator) is a decision for the user.
-- Infisical against a real server (above).
 - The staff-side sign-in of the API process has not been run against the real Keycloak through HTTP: the adapters were, and the console's HTTP path was.
 - The production Keycloak realm, its client registrations and the real host names do not exist yet.
 - The owner's invitation is still not on the audit trail.

@@ -31,6 +31,11 @@ func (s *sentMail) SendInvitation(_ context.Context, m identity.InvitationMessag
 
 func newSetupEnv(t *testing.T, dir identity.Directory) (*tenancyEnv, *sentMail) {
 	t.Helper()
+	return newSetupEnvWith(t, dir, &memVault{})
+}
+
+func newSetupEnvWith(t *testing.T, dir identity.Directory, vault tenancy.Vault) (*tenancyEnv, *sentMail) {
+	t.Helper()
 	owner, _ := migratedPool(t)
 	hasher, err := crypto.NewKeyedHasher(bytes.Repeat([]byte{8}, crypto.MinKeyBytes))
 	if err != nil {
@@ -39,7 +44,7 @@ func newSetupEnv(t *testing.T, dir identity.Directory) (*tenancyEnv, *sentMail) 
 	console := asRole(t, "console_role")
 	late := &wiring.LateProvisioner{}
 	mod, err := wiring.Tenancy(wiring.TenancyDeps{
-		Vault:   &memVault{},
+		Vault:   vault,
 		API:     &tenancy.APIDeps{Pool: console, BaseURL: "https://afyapoa.example"},
 		Console: &tenancy.ConsoleDeps{Pool: console, Identity: wiring.IdentityProvisioner(late)},
 	})
@@ -172,4 +177,40 @@ func TestTheConsoleSetsAClinicUpInARealKeycloak(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = e.owner.Exec(context.Background(), `DELETE FROM identity.invitation WHERE clinic_id = $1`, in.ID)
 	})
+}
+
+// TestAClinicIsSetUpWithTheRealKeycloakAndTheRealInfisical runs the saga with both real services: the
+// clinic's key is made in Infisical (TEST_INFISICAL_*, see deploy/dev/infisical) and its organisation in
+// Keycloak (TEST_KEYCLOAK_URL), and the owner's address is sealed with that key.
+func TestAClinicIsSetUpWithTheRealKeycloakAndTheRealInfisical(t *testing.T) {
+	kc, inf := os.Getenv("TEST_KEYCLOAK_URL"), os.Getenv("TEST_INFISICAL_URL")
+	if kc == "" || inf == "" {
+		t.Skip("TEST_KEYCLOAK_URL and TEST_INFISICAL_URL are not both set")
+	}
+	dir, err := identity.NewKeycloakAdmin(identity.KeycloakAdminConfig{
+		Issuer: strings.TrimRight(kc, "/") + "/realms/afya", ClientID: "afya-admin", ClientSecret: "afya-admin-dev-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := tenancy.NewInfisicalVault(tenancy.InfisicalConfig{
+		BaseURL: inf, ClientID: os.Getenv("TEST_INFISICAL_CLIENT_ID"), ClientSecret: os.Getenv("TEST_INFISICAL_CLIENT_SECRET"),
+		ProjectID: os.Getenv("TEST_INFISICAL_PROJECT_ID"), Environment: os.Getenv("TEST_INFISICAL_ENV"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, mail := newSetupEnvWith(t, dir, vault)
+	in, got := e.create("real")
+	if !got.Done || got.Failed != nil || len(mail.sent) != 1 {
+		t.Fatalf("setup: %+v, %d mails", got, len(mail.sent))
+	}
+	t.Cleanup(func() {
+		_, _ = e.owner.Exec(context.Background(), `DELETE FROM identity.invitation WHERE clinic_id = $1`, in.ID)
+	})
+	// The key is in Infisical: reading it through the vault finds 32 bytes.
+	key, err := vault.Get(context.Background(), in.ID, 1)
+	if err != nil || len(key) != 32 {
+		t.Errorf("the clinic's key in Infisical: %d bytes, %v", len(key), err)
+	}
 }
