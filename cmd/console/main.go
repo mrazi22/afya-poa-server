@@ -203,6 +203,9 @@ func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, fun
 			Pool:     pool,
 			Identity: wiring.IdentityProvisioner(late),
 			SignIn:   &tenancy.SignInDeps{OIDC: wiring.ConsoleOIDC(keycloak), Facts: wiring.ConsoleFacts(trail.Audit()), Hasher: hasher, WebBase: cfg.WebBase},
+			// Every module that has something to say about a clinic being ready to open. Identity's is
+			// the owner; the others join as their modules are built (ADR 0013).
+			Readiness: []tenancy.ReadinessSource{wiring.IdentityReadiness(late)},
 		},
 	})
 	if err != nil {

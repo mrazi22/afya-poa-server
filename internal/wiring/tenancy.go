@@ -76,6 +76,35 @@ func (noIdentityProvisioning) OwnerState(context.Context, ids.ID) (tenancy.Owner
 	return tenancy.OwnerState{}, errNoIdentitySetup
 }
 
+// IdentityReadiness is Identity's answer to "is this clinic ready to open", for the console's go-live
+// checklist: the clinic's first owner has joined. It reads through the reviewed door the console already
+// uses to show where the owner stands, so it needs nothing the console's database role does not have.
+// (Doctors, Google and the rest of Identity's design wait for the modules that make them.)
+func IdentityReadiness(setup identity.ClinicSetup) tenancy.ReadinessSource {
+	return tenancy.ReadinessSource{Module: "identity", Readiness: identityReadiness{setup}}
+}
+
+type identityReadiness struct{ setup identity.ClinicSetup }
+
+func (r identityReadiness) Checks(ctx context.Context, clinic ids.ID) ([]tenancy.Check, error) {
+	st, err := r.setup.OwnerState(ctx, clinic)
+	if err != nil {
+		return nil, err // shown as UNKNOWN: an error is never read as ready
+	}
+	ck := tenancy.Check{Key: "owner_joined", Title: "The clinic's first owner has joined", Required: true, Status: tenancy.CheckFail}
+	switch st.Status {
+	case identity.OwnerJoined:
+		ck.Status = tenancy.CheckPass
+	case identity.OwnerWaiting:
+		ck.Detail = "The owner has a link and has not used it yet."
+	case identity.OwnerExpired:
+		ck.Detail = "The owner's link ran out. Make a fresh one."
+	default:
+		ck.Detail = "No invitation was written for the owner. Run the clinic's setup again."
+	}
+	return []tenancy.Check{ck}, nil
+}
+
 // TenancyClinics answers Identity's question about a clinic from Tenancy: patients may sign in at an
 // active, past-due or suspended clinic, and at no other. A clinic Tenancy has never heard of is
 // closed, not an error; any other failure is returned, so an outage is never read as "closed".
@@ -316,6 +345,11 @@ var consoleActions = map[tenancy.Fact]audit.ActionKey{
 	tenancy.FactClinicCreateRequested: audit.TenancyClinicCreateRequested,
 	tenancy.FactClinicSetupRun:        audit.TenancyClinicSetupRun,
 	tenancy.FactClinicOwnerLinkIssued: audit.TenancyClinicOwnerLinkIssued,
+
+	tenancy.FactClinicManualCheckRecorded: audit.TenancyClinicManualCheckRecorded,
+	tenancy.FactClinicWentLive:            audit.TenancyClinicWentLive,
+	tenancy.FactRealDataOpened:            audit.TenancyPlatformRealDataOpened,
+	tenancy.FactRealDataClosed:            audit.TenancyPlatformRealDataClosed,
 }
 
 type consoleFacts struct{ a audit.Audit }

@@ -49,6 +49,7 @@ type Console struct {
 	Facts   ports.Facts
 	Secrets ports.Secrets
 	Prov    *Provisioner
+	Live    *GoLive
 	Clock   clock.Clock
 	Log     *slog.Logger
 }
@@ -56,8 +57,8 @@ type Console struct {
 // NewConsole checks the dependencies: a console that could not check a token, keep a session, write
 // its audit entries or create a clinic must not start.
 func NewConsole(c *Console) (*Console, error) {
-	if c.Store == nil || c.Reader == nil || c.OIDC == nil || c.Facts == nil || c.Secrets == nil || c.Prov == nil {
-		return nil, errors.New("tenancy: a Console needs a Store, Reader, OIDC, Facts, Secrets and Provisioner")
+	if c.Store == nil || c.Reader == nil || c.OIDC == nil || c.Facts == nil || c.Secrets == nil || c.Prov == nil || c.Live == nil {
+		return nil, errors.New("tenancy: a Console needs a Store, Reader, OIDC, Facts, Secrets, Provisioner and GoLive")
 	}
 	if c.Clock == nil {
 		c.Clock = clock.System{}
@@ -328,6 +329,60 @@ func (c *Console) SetupStatus(ctx context.Context, clinic ids.ID) (Provisioning,
 		return Provisioning{}, err
 	}
 	return c.Prov.Status(ctx, clinic)
+}
+
+// --- Going live -------------------------------------------------------------------------------
+
+// recorder returns the function that writes a fact in the transaction of the action it describes.
+func (c *Console) recorder(f ports.Fact, s ports.Subject) func(ctx context.Context, tx db.DBTX) error {
+	return func(ctx context.Context, tx db.DBTX) error { return c.Facts.RecordPlatform(ctx, tx, f, s) }
+}
+
+// Checklist computes what the clinic needs before it opens.
+func (c *Console) Checklist(ctx context.Context, clinic ids.ID) (Checklist, error) {
+	if _, err := c.operator(ctx); err != nil {
+		return Checklist{}, err
+	}
+	return c.Live.Checklist(ctx, clinic)
+}
+
+// RecordManualCheck records the operator's word on one manual item. The entry is written in the same
+// transaction as the record. It needs no fresh second factor: it opens nothing by itself, and going
+// live does.
+func (c *Console) RecordManualCheck(ctx context.Context, clinic ids.ID, key string, in domain.ManualInput) (domain.ManualCheck, error) {
+	if _, err := c.operator(ctx); err != nil {
+		return domain.ManualCheck{}, err
+	}
+	return c.Live.RecordManual(ctx, clinic, key, in, c.recorder(ports.FactClinicManualCheckRecorded, ports.Subject{Kind: "clinic", ID: clinic}))
+}
+
+// GoLive opens a clinic. It needs a fresh second factor and the clinic's address typed; the entry is
+// written in the same transaction as the status change.
+func (c *Console) GoLive(ctx context.Context, clinic ids.ID, typedSlug string) error {
+	if _, err := c.sensitive(ctx); err != nil {
+		return err
+	}
+	return c.Live.GoLive(ctx, clinic, typedSlug, c.recorder(ports.FactClinicWentLive, ports.Subject{Kind: "clinic", ID: clinic}))
+}
+
+// Gate returns the real-data gate with the clinics it would let through.
+func (c *Console) Gate(ctx context.Context, setting string) (GateView, error) {
+	if _, err := c.operator(ctx); err != nil {
+		return GateView{}, err
+	}
+	return c.Live.Gate(ctx, setting)
+}
+
+// SetGate opens or closes the real-data gate. Either way needs a fresh second factor.
+func (c *Console) SetGate(ctx context.Context, req GateRequest) (GateView, error) {
+	if _, err := c.sensitive(ctx); err != nil {
+		return GateView{}, err
+	}
+	fact := ports.FactRealDataClosed
+	if req.Open {
+		fact = ports.FactRealDataOpened
+	}
+	return c.Live.SetGate(ctx, req, c.recorder(fact, ports.Subject{}))
 }
 
 func (c *Console) record(ctx context.Context, f ports.Fact, clinic ids.ID) error {

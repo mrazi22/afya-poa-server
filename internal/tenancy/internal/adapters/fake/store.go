@@ -46,11 +46,20 @@ type Store struct {
 	events   []Event
 	failures map[string]error
 	now      func() time.Time
+
+	// Going live (golive.go).
+	manual      map[ids.ID]map[string]domain.ManualCheck
+	manualLog   []domain.ManualCheck
+	gate        domain.Gate
+	gateLog     []GateChange
+	activated   []domain.ClinicActivated
+	activatedAt map[ids.ID]time.Time
 }
 
 var (
-	_ ports.Reader  = (*Store)(nil)
-	_ ports.Console = (*Store)(nil)
+	_ ports.Reader      = (*Store)(nil)
+	_ ports.Console     = (*Store)(nil)
+	_ ports.GoLiveStore = (*Store)(nil)
 )
 
 // NewStore returns an empty store whose steps are stamped with now.
@@ -58,7 +67,7 @@ func NewStore(now func() time.Time) *Store {
 	s := &Store{
 		clinics: map[ids.ID]domain.Clinic{}, slugs: map[domain.Slug]ids.ID{}, reserved: map[string]bool{},
 		steps: map[ids.ID]map[domain.Step]domain.StepState{}, keys: map[ids.ID][]ports.KeyRecord{},
-		failures: map[string]error{}, now: now,
+		failures: map[string]error{}, now: now, manual: map[ids.ID]map[string]domain.ManualCheck{}, activatedAt: map[ids.ID]time.Time{},
 	}
 	for _, w := range DefaultReserved {
 		s.reserved[w] = true

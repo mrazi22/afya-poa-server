@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func newConsoleRig(t *testing.T) *consoleRig {
 		facts: &fake.Facts{}, reader: &fake.Reader{Details: map[ids.ID]domain.ClinicDetail{}}}
 	r.c, err = app.NewConsole(&app.Console{
 		Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher},
-		Prov: base.prov, Clock: base.clock,
+		Prov: base.prov, Live: base.live, Clock: base.clock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -525,5 +526,162 @@ func TestAFreshOwnerLinkIsOnTheTrailBeforeItIsMadeAndNeedsAClinic(t *testing.T) 
 	}
 	if len(r.facts.Recorded()) != n {
 		t.Error("reading the owner's state wrote an entry")
+	}
+}
+
+// readyToOpen makes a REAL clinic that passes every check and has every manual item recorded, with the
+// real-data gate open, and returns its id and address.
+func (r *consoleRig) readyToOpen(t *testing.T, slug string) ids.ID {
+	t.Helper()
+	id := r.create(t, slug)
+	r.recordAll(t, id)
+	r.openGate(t)
+	return id
+}
+
+func TestGoLiveAndTheGateNeedAFreshSecondFactorAndLeaveNothingWhenTheyDoNot(t *testing.T) {
+	r := newConsoleRig(t)
+	cookie := r.signIn(t)
+	id := r.readyToOpen(t, "needs-fresh")
+	entries := len(r.facts.Recorded())
+	r.clock.Advance(domain.StepUpWindow + time.Minute) // the second factor is now stale
+	ctx := r.session(t, cookie)
+
+	if err := r.c.GoLive(ctx, id, "needs-fresh"); !errors.Is(err, app.ErrStepUp) {
+		t.Errorf("GoLive: %v", err)
+	}
+	so := domain.SignoffInput{Signer: "S", Role: "R", Reference: "Ref", SignedOn: "2026-12-01"}
+	for _, open := range []bool{true, false} {
+		if _, err := r.c.SetGate(ctx, app.GateRequest{Setting: domain.SettingRealDataAllowed, Open: open, Hosting: so, Consent: so}); !errors.Is(err, app.ErrStepUp) {
+			t.Errorf("SetGate(open=%v): %v", open, err)
+		}
+	}
+	if c, _, _ := r.store.Find(ctx, id); c.Status != domain.PendingSetup || len(r.store.Activated()) != 0 || len(r.facts.Recorded()) != entries {
+		t.Errorf("something happened without a fresh second factor: status %s", c.Status)
+	}
+	// Reading, and recording a manual item (which opens nothing by itself), need only the session.
+	if _, err := r.c.Checklist(ctx, id); err != nil {
+		t.Errorf("Checklist: %v", err)
+	}
+	if _, err := r.c.Gate(ctx, domain.SettingRealDataAllowed); err != nil {
+		t.Errorf("Gate: %v", err)
+	}
+	if _, err := r.c.RecordManualCheck(ctx, id, "public_phone", domain.ManualInput{Done: true, Note: "n", Evidence: "e"}); err != nil {
+		t.Errorf("RecordManualCheck: %v", err)
+	}
+}
+
+func TestGoLiveAndEveryChangeToTheGateAndTheItemsAreOnThePlatformTrailWithTheirSubject(t *testing.T) {
+	r := newConsoleRig(t)
+	ctx := r.session(t, r.signIn(t))
+	id := r.create(t, "on-the-trail")
+	before := len(r.facts.Recorded())
+
+	if _, err := r.c.RecordManualCheck(ctx, id, "public_phone", domain.ManualInput{Done: true, Note: "rang it", Evidence: "call on 12 Dec"}); err != nil {
+		t.Fatal(err)
+	}
+	r.recordAllViaConsole(t, ctx, id)
+	view, err := r.c.Gate(ctx, domain.SettingRealDataAllowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	so := domain.SignoffInput{Signer: "S", Role: "R", Reference: "Ref", SignedOn: "2026-12-01"}
+	if _, err := r.c.SetGate(ctx, app.GateRequest{Setting: domain.SettingRealDataAllowed, Open: true, Confirm: view.Phrase, Hosting: so, Consent: so}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.GoLive(ctx, id, "on-the-trail"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.SetGate(ctx, app.GateRequest{Setting: domain.SettingRealDataAllowed, Open: false}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := r.facts.Recorded()[before:]
+	var kinds []ports.Fact
+	for _, f := range got {
+		kinds = append(kinds, f.Fact)
+		if f.Principal.Kind != principal.Platform || f.Principal.ID != r.op.ID {
+			t.Errorf("%s was recorded as %+v", f.Fact, f.Principal)
+		}
+	}
+	// 7 items (public_phone twice: once alone and once with the rest), the gate opened, the clinic live, the gate closed.
+	want := slices.Repeat([]ports.Fact{ports.FactClinicManualCheckRecorded}, 8)
+	want = append(want, ports.FactRealDataOpened, ports.FactClinicWentLive, ports.FactRealDataClosed)
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("the trail:\n got %v\nwant %v", kinds, want)
+	}
+	clinicSubject := ports.Subject{Kind: "clinic", ID: id}
+	for i, f := range got {
+		switch f.Fact {
+		case ports.FactClinicManualCheckRecorded, ports.FactClinicWentLive:
+			if f.Subject != clinicSubject {
+				t.Errorf("entry %d (%s): subject %+v", i, f.Fact, f.Subject)
+			}
+		default:
+			if f.Subject != (ports.Subject{}) {
+				t.Errorf("entry %d (%s): the gate is the platform's and takes no subject, got %+v", i, f.Fact, f.Subject)
+			}
+		}
+	}
+}
+
+func (r *consoleRig) recordAllViaConsole(t *testing.T, ctx context.Context, clinic ids.ID) {
+	t.Helper()
+	for _, item := range domain.ManualItems {
+		if _, err := r.c.RecordManualCheck(ctx, clinic, item.Key, domain.ManualInput{Done: true, Note: "checked", Evidence: "ref"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWhenTheEntryCannotBeWrittenNeitherTheClinicOpensNorTheGateChangesNorTheItemIsKept(t *testing.T) {
+	r := newConsoleRig(t)
+	cookie := r.signIn(t)
+	id := r.readyToOpen(t, "audit-down")
+	ctx := r.session(t, cookie)
+	gateVersion := func() int { g, _ := r.store.Gate(ctx); return g.Version }
+	versionBefore, logBefore := gateVersion(), len(r.store.ManualLog())
+
+	r.facts.Err = errors.New("audit is down")
+	if err := r.c.GoLive(ctx, id, "audit-down"); err == nil {
+		t.Error("the clinic opened with no entry")
+	}
+	if _, err := r.c.SetGate(ctx, app.GateRequest{Setting: domain.SettingRealDataAllowed, Open: false}); err == nil {
+		t.Error("the gate closed with no entry")
+	}
+	if _, err := r.c.RecordManualCheck(ctx, id, "public_phone", domain.ManualInput{Done: false, Note: "oops"}); err == nil {
+		t.Error("an item was recorded with no entry")
+	}
+	if c, _, _ := r.store.Find(ctx, id); c.Status != domain.PendingSetup || len(r.store.Activated()) != 0 || gateVersion() != versionBefore || len(r.store.ManualLog()) != logBefore {
+		t.Errorf("state changed: status %s, gate version %d, %d manual records", c.Status, gateVersion(), len(r.store.ManualLog()))
+	}
+	r.facts.Err = nil
+	if err := r.c.GoLive(ctx, id, "audit-down"); err != nil {
+		t.Errorf("once audit is back: %v", err)
+	}
+}
+
+func TestTheGoLiveCallsRefuseAContextThatIsNotASignedInOperator(t *testing.T) {
+	r := newConsoleRig(t)
+	id := r.create(t, "no-session")
+	ctx := context.Background()
+	so := domain.SignoffInput{}
+	if _, err := r.c.Checklist(ctx, id); !errors.Is(err, app.ErrNoConsoleSession) {
+		t.Errorf("Checklist: %v", err)
+	}
+	if _, err := r.c.RecordManualCheck(ctx, id, "public_phone", domain.ManualInput{Done: true, Note: "n", Evidence: "e"}); !errors.Is(err, app.ErrNoConsoleSession) {
+		t.Errorf("RecordManualCheck: %v", err)
+	}
+	if err := r.c.GoLive(ctx, id, "no-session"); !errors.Is(err, app.ErrNoConsoleSession) {
+		t.Errorf("GoLive: %v", err)
+	}
+	if _, err := r.c.Gate(ctx, domain.SettingRealDataAllowed); !errors.Is(err, app.ErrNoConsoleSession) {
+		t.Errorf("Gate: %v", err)
+	}
+	if _, err := r.c.SetGate(ctx, app.GateRequest{Setting: domain.SettingRealDataAllowed, Open: true, Hosting: so, Consent: so}); !errors.Is(err, app.ErrNoConsoleSession) {
+		t.Errorf("SetGate: %v", err)
+	}
+	if _, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{}, Prov: r.prov}); err == nil {
+		t.Error("a console with no go-live side was built")
 	}
 }

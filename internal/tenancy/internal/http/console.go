@@ -42,6 +42,11 @@ type ConsoleService interface {
 	Health(ctx context.Context) (domain.Health, error)
 	ReissueOwnerInvitation(ctx context.Context, clinic ids.ID) (ports.OwnerInvitation, error)
 	OwnerState(ctx context.Context, clinic ids.ID) (ports.OwnerState, error)
+	Checklist(ctx context.Context, clinic ids.ID) (app.Checklist, error)
+	RecordManualCheck(ctx context.Context, clinic ids.ID, key string, in domain.ManualInput) (domain.ManualCheck, error)
+	GoLive(ctx context.Context, clinic ids.ID, typedSlug string) error
+	Gate(ctx context.Context, setting string) (app.GateView, error)
+	SetGate(ctx context.Context, req app.GateRequest) (app.GateView, error)
 }
 
 var _ ConsoleService = (*app.Console)(nil)
@@ -86,6 +91,11 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("POST /v1/platform/clinics/{id}/setup", h.signed(h.setup)),
 		r("GET /v1/platform/clinics/{id}/owner", h.signed(h.owner)),
 		r("POST /v1/platform/clinics/{id}/owner-invitation", h.signed(h.reissue)),
+		r("GET /v1/platform/clinics/{id}/checklist", h.signed(h.checklist)),
+		r("PUT /v1/platform/clinics/{id}/manual-checks/{key}", h.signed(h.manualCheck)),
+		r("POST /v1/platform/clinics/{id}/go-live", h.signed(h.goLive)),
+		r("GET /v1/platform/settings/{key}", h.signed(h.setting)),
+		r("PUT /v1/platform/settings/{key}", h.signed(h.setSetting)),
 		r("GET /v1/platform/health", h.signed(h.health)),
 	}, nil
 }
@@ -208,11 +218,22 @@ func (h *console) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusConflict, "no_invitation")
 	case errors.Is(err, app.ErrWrongState):
 		httpx.Error(w, r, http.StatusConflict, "wrong_state")
+	case errors.Is(err, app.ErrUnknownItem), errors.Is(err, app.ErrUnknownSetting):
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+	case errors.Is(err, domain.ErrConfirmation):
+		httpx.Error(w, r, http.StatusUnprocessableEntity, "confirmation")
+	case errors.Is(err, ports.ErrGateStale):
+		httpx.Error(w, r, http.StatusConflict, "stale")
 	case errors.Is(err, ports.ErrIdempotencyMismatch):
 		httpx.Error(w, r, http.StatusConflict, "id_in_use")
 	case errors.Is(err, domain.ErrInvalid):
 		h.invalid(w, r, err)
 	default:
+		var nr *app.NotReady
+		if errors.As(err, &nr) {
+			h.notReady(w, r, nr)
+			return
+		}
 		h.log.Error("tenancy: a console request failed", "request_id", httpx.RequestIDOf(r), "error", err)
 		httpx.Error(w, r, http.StatusInternalServerError, "internal")
 	}
@@ -552,4 +573,204 @@ func decode(w http.ResponseWriter, r *http.Request, into any) bool {
 		return false
 	}
 	return true
+}
+
+// --- Going live -------------------------------------------------------------------------------
+
+type blockerJSON struct {
+	Source string `json:"source"`
+	Module string `json:"module,omitempty"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Reason string `json:"reason"`
+}
+
+func blockers(bs []domain.Blocker) []blockerJSON {
+	out := make([]blockerJSON, 0, len(bs))
+	for _, b := range bs {
+		out = append(out, blockerJSON{string(b.Source), b.Module, b.Key, b.Title, b.Reason})
+	}
+	return out
+}
+
+// notReady answers a go-live that was refused: every blocker at once.
+func (h *console) notReady(w http.ResponseWriter, r *http.Request, nr *app.NotReady) {
+	httpx.JSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+		"code": "not_ready", "request_id": httpx.RequestIDOf(r), "blockers": blockers(nr.Blockers),
+	}})
+}
+
+type checkJSON struct {
+	Module   string `json:"module"`
+	Key      string `json:"key"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail,omitempty"`
+	FixLink  string `json:"fix_link,omitempty"`
+	Required bool   `json:"required"`
+	Status   string `json:"status"`
+}
+
+type manualJSON struct {
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Required   bool   `json:"required"`
+	Done       bool   `json:"done"`
+	Recorded   bool   `json:"recorded"`
+	Note       string `json:"note,omitempty"`
+	Evidence   string `json:"evidence,omitempty"`
+	RecordedBy string `json:"recorded_by,omitempty"`
+	RecordedAt string `json:"recorded_at,omitempty"`
+}
+
+func manualRow(item domain.ManualItem, required bool, m *domain.ManualCheck) manualJSON {
+	out := manualJSON{Key: item.Key, Title: item.Title, Required: required}
+	if m != nil {
+		out.Recorded, out.Done, out.Note, out.Evidence = true, m.Done, m.Note, m.Evidence
+		out.RecordedBy, out.RecordedAt = m.ByName, m.At.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+// checklist shows what the clinic needs before it opens. Nothing here is a stored pass: the modules are
+// asked when this is called.
+func (h *console) checklist(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	c, err := h.svc.Checklist(r.Context(), id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	checks := make([]checkJSON, 0, len(c.Checks))
+	for _, ck := range c.Checks {
+		checks = append(checks, checkJSON{ck.Module, ck.Key, ck.Title, ck.Detail, ck.FixLink, ck.Required, string(ck.Status)})
+	}
+	manual := make([]manualJSON, 0, len(c.Manual))
+	for _, m := range c.Manual {
+		manual = append(manual, manualRow(m.Item, m.Required, m.Record))
+	}
+	noStore(w)
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"clinic":      map[string]string{"id": c.Clinic.String(), "slug": c.Slug, "kind": string(c.Kind), "status": string(c.Status)},
+		"can_go_live": c.CanGoLive(), "passed": c.Passed, "total": c.Total,
+		"checks": checks, "manual": manual,
+		"gate":     map[string]bool{"required": c.GateRequired, "open": c.GateOpen},
+		"blockers": blockers(c.Blockers),
+	})
+}
+
+type manualBody struct {
+	Done     bool   `json:"done"`
+	Note     string `json:"note"`
+	Evidence string `json:"evidence"`
+}
+
+func (h *console) manualCheck(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	var b manualBody
+	if !decode(w, r, &b) {
+		return
+	}
+	key := r.PathValue("key")
+	m, err := h.svc.RecordManualCheck(r.Context(), id, key, domain.ManualInput{Done: b.Done, Note: b.Note, Evidence: b.Evidence})
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	item, _ := domain.ManualItemByKey(key)
+	httpx.JSON(w, http.StatusOK, manualRow(item, true, &m))
+}
+
+type goLiveBody struct {
+	Slug string `json:"slug"`
+}
+
+// goLive opens the clinic. The operator types its address; a wrong one is refused before anything is read.
+func (h *console) goLive(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	var b goLiveBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if err := h.svc.GoLive(r.Context(), id, b.Slug); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"status": string(domain.Active)})
+}
+
+type signoffBody struct {
+	Signer    string `json:"signer"`
+	Role      string `json:"role"`
+	Reference string `json:"reference"`
+	SignedOn  string `json:"signed_on"`
+}
+
+func (s signoffBody) input() domain.SignoffInput {
+	return domain.SignoffInput{Signer: s.Signer, Role: s.Role, Reference: s.Reference, SignedOn: s.SignedOn}
+}
+
+type settingBody struct {
+	Value   string      `json:"value"`
+	Confirm string      `json:"confirm"`
+	Hosting signoffBody `json:"hosting_signoff"`
+	Consent signoffBody `json:"consent_signoff"`
+}
+
+func gateJSON(v app.GateView) map[string]any {
+	affected := make([]map[string]string, 0, len(v.Affected))
+	for _, c := range v.Affected {
+		affected = append(affected, map[string]string{"id": c.ID.String(), "slug": c.Slug.String(), "display_name": c.DisplayName})
+	}
+	out := map[string]any{
+		"key": v.Setting, "value": strconv.FormatBool(v.Gate.Open), "version": v.Gate.Version,
+		"affected_clinics": affected, "confirm_phrase": v.Phrase,
+	}
+	if v.Gate.Version > 0 {
+		out["changed_at"] = v.Gate.ChangedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+func (h *console) setting(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	v, err := h.svc.Gate(r.Context(), r.PathValue("key"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	noStore(w)
+	httpx.JSON(w, http.StatusOK, gateJSON(v))
+}
+
+// setSetting changes a platform setting: today the real-data gate. Opening it needs the two sign-offs
+// and the typed phrase; closing needs only the value.
+func (h *console) setSetting(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	var b settingBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.Value != "true" && b.Value != "false" {
+		h.invalid(w, r, &domain.ValidationError{Fields: []domain.FieldError{{Field: "value", Reason: "must be true or false"}}})
+		return
+	}
+	v, err := h.svc.SetGate(r.Context(), app.GateRequest{
+		Setting: r.PathValue("key"), Open: b.Value == "true", Confirm: b.Confirm, Hosting: b.Hosting.input(), Consent: b.Consent.input(),
+	})
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	noStore(w)
+	httpx.JSON(w, http.StatusOK, gateJSON(v))
 }

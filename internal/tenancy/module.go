@@ -51,6 +51,12 @@ type ConsoleDeps struct {
 	// SignIn turns on the operator's sign-in, the clinic list and the health counts. Without it the
 	// side can create clinics from Go but has no routes and no way for a person to use them.
 	SignIn *SignInDeps
+	// Readiness are the modules' answers to "is this clinic ready to open", asked when the operator looks
+	// at a clinic's checklist or presses Go live. A process lists every module that has something to say;
+	// a module that is not listed is not asked, so the wiring of the console process must name them all.
+	Readiness []ReadinessSource
+	// CheckTimeout bounds each module's answer. Zero means five seconds.
+	CheckTimeout time.Duration
 }
 
 // SignInDeps is what the console's sign-in needs. Every field is required: a console that could not
@@ -142,9 +148,20 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 		return errors.New("tenancy: SignInDeps needs an OIDC, Facts, Hasher and WebBase")
 	}
 	auth := &postgres.ConsoleAuth{Pool: d.Console.Pool}
+	writer, err := outbox.NewWriter("tenancy", d.Clock)
+	if err != nil {
+		return err
+	}
+	live, err := app.NewGoLive(&app.GoLive{
+		Clinics: prov.Console, Store: &postgres.GoLive{Pool: d.Console.Pool, Outbox: writer}, Sources: d.Console.Readiness,
+		CheckTimeout: d.Console.CheckTimeout, Clock: d.Clock, Log: d.Log,
+	})
+	if err != nil {
+		return err
+	}
 	c, err := app.NewConsole(&app.Console{
 		Store: auth, Reader: &postgres.ConsoleReads{Pool: d.Console.Pool}, OIDC: si.OIDC, Facts: si.Facts,
-		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Clock: d.Clock, Log: d.Log,
+		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Clock: d.Clock, Log: d.Log,
 	})
 	if err != nil {
 		return err

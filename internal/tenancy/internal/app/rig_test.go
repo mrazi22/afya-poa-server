@@ -11,7 +11,13 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/fake"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/app"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/ports"
 )
+
+// passing is a required check of Identity's that passes.
+func passing(key string) domain.Check {
+	return domain.Check{Key: key, Title: "The owner has joined", Required: true, Status: domain.CheckPass}
+}
 
 type rig struct {
 	store *fake.Store
@@ -20,6 +26,8 @@ type rig struct {
 	clock *clock.Fake
 	prov  *app.Provisioner
 	reg   *app.Registry
+	live  *app.GoLive
+	ready *fake.Readiness // Identity's readiness, as the console process lists it
 	op    principal.Principal
 }
 
@@ -30,6 +38,15 @@ func newRig(t *testing.T) *rig {
 		op: principal.Principal{Kind: principal.Platform, ID: ids.New()}}
 	var err error
 	r.prov, err = app.NewProvisioner(&app.Provisioner{Console: r.store, Vault: r.vault, Identity: r.ident, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ready = &fake.Readiness{}
+	r.ready.Answer(passing("owner_joined"))
+	r.live, err = app.NewGoLive(&app.GoLive{
+		Clinics: r.store, Store: r.store, Clock: clk,
+		Sources: []ports.ReadinessSource{{Module: "identity", Readiness: r.ready}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
