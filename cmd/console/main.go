@@ -179,23 +179,43 @@ func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, fun
 	if err != nil {
 		return fail(err)
 	}
+	staffAdmin, err := identity.NewKeycloakAdmin(identity.KeycloakAdminConfig{
+		Issuer: cfg.StaffKeycloakIssuer, ClientID: cfg.StaffKeycloakAdminID, ClientSecret: cfg.StaffKeycloakAdminSecret,
+	})
+	if err != nil {
+		return fail(err)
+	}
 	// The audit module is given the console's pool: the console only ever writes the platform's own
 	// chain, through audit.record_platform, in the transaction of the action it describes.
 	trail, err := audit.New(audit.Deps{Pool: pool, Hasher: hasher, Log: log})
 	if err != nil {
 		return fail(err)
 	}
+	// Setting a clinic up needs Identity's provisioner, which needs the clinic's key from Tenancy,
+	// which needs the provisioner: Tenancy gets it empty and it is filled in below.
+	late := &wiring.LateProvisioner{}
 	mod, err := wiring.Tenancy(wiring.TenancyDeps{
 		Log: log, Vault: vault,
+		// The registry's read side, on the console's pool: it reads the clinic's key to seal the owner's
+		// address. Its public routes are not mounted here.
+		API: &tenancy.APIDeps{Pool: pool, BaseURL: cfg.ClinicWebBase},
 		Console: &tenancy.ConsoleDeps{
-			Pool: pool,
-			// Identity is left to the stand-in that fails the step: this process's database role may not
-			// touch Identity's tables, so it cannot set a clinic up there (ADR 0010).
-			SignIn: &tenancy.SignInDeps{OIDC: wiring.ConsoleOIDC(keycloak), Facts: wiring.ConsoleFacts(trail.Audit()), Hasher: hasher, WebBase: cfg.WebBase},
+			Pool:     pool,
+			Identity: wiring.IdentityProvisioner(late),
+			SignIn:   &tenancy.SignInDeps{OIDC: wiring.ConsoleOIDC(keycloak), Facts: wiring.ConsoleFacts(trail.Audit()), Hasher: hasher, WebBase: cfg.WebBase},
 		},
 	})
 	if err != nil {
 		return fail(err)
 	}
+	prov, err := wiring.ConsoleProvisioner(wiring.ConsoleProvisionerDeps{
+		Pool: pool, Hasher: hasher, Directory: staffAdmin, Tenancy: mod.Tenancy(), WebBase: cfg.ClinicWebBase,
+		// Mailer is left to the stand-in that refuses: Messaging is not built, so the owner's invitation is
+		// written and the step fails until something can send it (ADR 0011).
+	})
+	if err != nil {
+		return fail(err)
+	}
+	late.Set(prov)
 	return wiring.ConsoleHandler(log, mod), pool.Close, nil
 }

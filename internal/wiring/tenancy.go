@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/mrazi22/afya-poa-server/internal/audit"
 	"github.com/mrazi22/afya-poa-server/internal/identity"
@@ -137,6 +138,59 @@ type identityProvisioner struct{ p identity.ClinicProvisioner }
 
 func (i identityProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) error {
 	return i.p.ProvisionClinic(ctx, identity.ProvisionRequest{Clinic: r.Clinic, Slug: r.Slug, DisplayName: r.DisplayName, OwnerEmail: r.OwnerEmail})
+}
+
+// LateProvisioner is the Identity side of the clinic saga for a process where Identity's provisioner
+// needs the tenancy module (to seal the owner's address with the clinic's key) and the tenancy module
+// needs the provisioner to be built: it is handed to Tenancy empty and filled in once Tenancy exists.
+// Until it is filled in, every call fails, which stops the step and leaves the clinic to be retried.
+type LateProvisioner struct {
+	mu sync.RWMutex
+	p  identity.ClinicProvisioner
+}
+
+// Set fills the provisioner in.
+func (l *LateProvisioner) Set(p identity.ClinicProvisioner) {
+	l.mu.Lock()
+	l.p = p
+	l.mu.Unlock()
+}
+
+// ProvisionClinic implements identity.ClinicProvisioner.
+func (l *LateProvisioner) ProvisionClinic(ctx context.Context, r identity.ProvisionRequest) error {
+	l.mu.RLock()
+	p := l.p
+	l.mu.RUnlock()
+	if p == nil {
+		return errors.New("wiring: the provisioner was used before it was set")
+	}
+	return p.ProvisionClinic(ctx, r)
+}
+
+// ConsoleProvisionerDeps is what the console process gives to set clinics up in Identity.
+type ConsoleProvisionerDeps struct {
+	// Pool is the console's pool; it reaches Identity through one reviewed database door.
+	Pool      db.DBTX
+	Hasher    identity.Hasher
+	Directory identity.Directory
+	// Mailer delivers the owner's invitation. Nil means a stand-in that refuses, because Messaging is
+	// not built: the invitation is then written and the step fails, and a retry writes another.
+	Mailer identity.StaffMailer
+	// Tenancy gives the clinic's key to seal the owner's address.
+	Tenancy tenancy.Tenancy
+	WebBase string
+	Clock   clock.Clock
+}
+
+// ConsoleProvisioner builds what Tenancy's saga calls from the console process.
+func ConsoleProvisioner(d ConsoleProvisionerDeps) (identity.ClinicProvisioner, error) {
+	if d.Mailer == nil {
+		d.Mailer = noStaffMailer{}
+	}
+	return identity.NewProvisioner(identity.ProvisionerDeps{
+		Pool: d.Pool, Hasher: d.Hasher, Directory: d.Directory, Mailer: d.Mailer,
+		Sealer: ClinicSealer(d.Tenancy), WebBase: d.WebBase, Clock: d.Clock,
+	})
 }
 
 // PlatformSealer seals what belongs to a person (a staff member's address) with the platform's own

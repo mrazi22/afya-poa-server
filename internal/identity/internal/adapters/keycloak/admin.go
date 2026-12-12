@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -104,9 +105,15 @@ func (a *Admin) bearer(ctx context.Context) (string, error) {
 }
 
 func (a *Admin) call(ctx context.Context, method, path string, body any) (int, error) {
+	_, status, err := a.callBody(ctx, method, path, body)
+	return status, err
+}
+
+// callBody is call that also returns the answer's body.
+func (a *Admin) callBody(ctx context.Context, method, path string, body any) ([]byte, int, error) {
 	tok, err := a.bearer(ctx)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	var rd *bytes.Reader
 	if body != nil {
@@ -117,30 +124,76 @@ func (a *Admin) call(ctx context.Context, method, path string, body any) (int, e
 	}
 	req, err := http.NewRequestWithContext(ctx, method, a.base+"/admin/realms/"+url.PathEscape(a.realm)+path, rd)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	_, status, err := send(a.http, req)
-	return status, err
+	return send(a.http, req)
 }
 
-// EnsureOrganisation implements ports.Directory. A clinic's organisation is named by its slug as the
-// alias; one that already exists (409) is what was wanted.
-func (a *Admin) EnsureOrganisation(ctx context.Context, clinic ids.ID, alias, name string) error {
+// EnsureOrganisation implements ports.Directory. A clinic's organisation is named by its slug, which
+// is also its alias: Keycloak requires organisation names to be unique, and two clinics may share a
+// display name (kept as the description) but never a slug. One that already exists (409) is what was
+// wanted only when it is this clinic's own: a clash with another clinic's organisation is an error,
+// not a quiet success.
+func (a *Admin) EnsureOrganisation(ctx context.Context, clinic ids.ID, alias, displayName string) error {
 	status, err := a.call(ctx, http.MethodPost, "/organizations", map[string]any{
-		"name": name, "alias": alias, "enabled": true,
+		"name": alias, "alias": alias, "enabled": true, "description": displayName,
 		"attributes": map[string][]string{"clinic_id": {clinic.String()}},
 	})
 	if err != nil {
 		return err
 	}
-	if status == http.StatusCreated || status == http.StatusConflict {
+	switch status {
+	case http.StatusCreated:
 		return nil
+	case http.StatusConflict:
+		return a.ownOrganisation(ctx, clinic, alias)
 	}
 	return fmt.Errorf("keycloak: creating the organisation answered %d", status)
+}
+
+// ownOrganisation checks that the organisation with this alias is the one made for this clinic.
+func (a *Admin) ownOrganisation(ctx context.Context, clinic ids.ID, alias string) error {
+	b, status, err := a.callBody(ctx, http.MethodGet, "/organizations?exact=true&search="+url.QueryEscape(alias), nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("keycloak: looking up the organisation answered %d", status)
+	}
+	var found []struct {
+		ID    string `json:"id"`
+		Alias string `json:"alias"`
+	}
+	if err := json.Unmarshal(b, &found); err != nil {
+		return fmt.Errorf("keycloak: the organisation list is not JSON: %w", err)
+	}
+	for _, o := range found {
+		if o.Alias != alias {
+			continue
+		}
+		b, status, err := a.callBody(ctx, http.MethodGet, "/organizations/"+url.PathEscape(o.ID), nil)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("keycloak: reading the organisation answered %d", status)
+		}
+		var one struct {
+			Attributes map[string][]string `json:"attributes"`
+		}
+		if err := json.Unmarshal(b, &one); err != nil {
+			return fmt.Errorf("keycloak: the organisation is not JSON: %w", err)
+		}
+		if slices.Contains(one.Attributes["clinic_id"], clinic.String()) {
+			return nil
+		}
+		return errors.New("keycloak: an organisation with that name exists for another clinic")
+	}
+	return errors.New("keycloak: the organisation conflicts with an existing one but none has this alias")
 }
 
 // SetEnabled implements ports.Directory. Keycloak accepts a partial representation on update.

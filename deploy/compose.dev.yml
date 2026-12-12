@@ -3,8 +3,9 @@
 # Everything is bound to 127.0.0.1 and the passwords are throwaway development values.
 # Production secrets come from Infisical, never from this file.
 #
-# More services (Keycloak, Garage, Infisical, ClamAV) are added in the phase that needs them,
-# so a small machine is not carrying them early.
+# Keycloak (task up:keycloak) and Infisical (task up:infisical) are in profiles so a small machine
+# only carries them when they are wanted. More services (Garage, ClamAV) are added in the phase
+# that needs them.
 name: afya-poa
 
 services:
@@ -43,6 +44,79 @@ services:
       timeout: 10s
       retries: 10
 
+  # Keycloak, for sign-in. Two development realms are imported on first start: "afya" (staff) and
+  # "platform" (the console). Their users, passwords, client secrets and one-time-password secret
+  # are throwaway values published in deploy/dev/keycloak (see its README). Admin console:
+  # http://localhost:8180 (user admin, password admin_dev).
+  keycloak:
+    profiles: ["keycloak"]
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin_dev
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:8180
+      KC_HTTP_PORT: "8180"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8180:8180"
+    volumes:
+      - ./dev/keycloak/afya-realm.json:/opt/keycloak/data/import/afya-realm.json:ro
+      - ./dev/keycloak/platform-realm.json:/opt/keycloak/data/import/platform-realm.json:ro
+
+  # Infisical, the secrets store that holds each clinic's key. Dev-only: its own Postgres and Redis,
+  # bound to 127.0.0.1, with throwaway encryption values published here on purpose (they protect
+  # only the development keys). Open http://localhost:8200 and follow deploy/dev/infisical/README.md
+  # to create the login, a project and the machine identity the server uses.
+  infisical-db:
+    profiles: ["infisical"]
+    image: postgres:18
+    environment:
+      POSTGRES_USER: infisical
+      POSTGRES_PASSWORD: infisical_dev
+      POSTGRES_DB: infisical
+    volumes:
+      - infisical-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infisical -d infisical"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  infisical-redis:
+    profiles: ["infisical"]
+    image: redis:7-alpine
+
+  infisical-migrate:
+    profiles: ["infisical"]
+    image: infisical/infisical:latest-postgres
+    command: ["npm", "run", "migration:latest"]
+    restart: "no"
+    depends_on:
+      infisical-db:
+        condition: service_healthy
+    environment: &infisical-env
+      DB_CONNECTION_URI: postgres://infisical:infisical_dev@infisical-db:5432/infisical
+      REDIS_URL: redis://infisical-redis:6379
+      ENCRYPTION_KEY: 187bfcb880d02916936ec14c626f3e73
+      AUTH_SECRET: lOICKgICe9VOO+3dhSnpJCVGrhoBKmvEfh6ubAYUGcM=
+      SITE_URL: http://localhost:8200
+      TELEMETRY_ENABLED: "false"
+
+  infisical:
+    profiles: ["infisical"]
+    image: infisical/infisical:latest-postgres
+    depends_on:
+      infisical-migrate:
+        condition: service_completed_successfully
+      infisical-redis:
+        condition: service_started
+    environment: *infisical-env
+    ports:
+      - "127.0.0.1:8200:8080"
+
 volumes:
   pgdata:
   rabbitmq:
+  infisical-pg:

@@ -57,4 +57,5 @@ var rlsDefiners = []rls.Entry{
 	{Table: "tenancy.resolve_slug", Reason: "finds a clinic from the exact address in its link before any clinic context exists; owned by a role that can read six public columns of the registry, answers for one slug and cannot list"},
 	{Table: "audit.record_platform", Reason: "writes an entry in the platform's own chain (the nil clinic) for the console, which has no right on the audit schema; owned by a role that can only insert rows of that chain, fixes the clinic, the actor's kind and the category itself, and reads nothing"},
 	{Table: "identity.clinics_of", Reason: "lists the clinics where one person holds a role, before they have chosen a clinic; owned by a role that can read four columns of the memberships, answers for one person and cannot list anyone else"},
+	{Table: "identity.invite_first_owner", Reason: "writes the OWNER invitation of a clinic with no active owner, for the console process, whose role has no right on Identity's tables; owned by a role that can insert only OWNER invitations and read only the active owners, and nothing else"},
 }

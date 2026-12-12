@@ -115,6 +115,13 @@ type InvitationMessage struct {
 	Link       string
 }
 
+// OwnerInvites is the console process's one way into Identity: it writes the invitation of a new
+// clinic's first owner and nothing else (ADR 0011). It reports false, writing nothing, when the clinic
+// already has an active owner.
+type OwnerInvites interface {
+	InviteFirstOwner(ctx context.Context, inv domain.Invitation, emailSealed []byte) (bool, error)
+}
+
 // StaffMailer is what Identity needs from Messaging to invite people.
 type StaffMailer interface {
 	SendInvitation(ctx context.Context, m InvitationMessage) error

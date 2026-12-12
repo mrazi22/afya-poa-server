@@ -25,6 +25,8 @@ func full(dsn string) map[string]string {
 		"AFYA_HASH_KEY":           base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)),
 		"CONSOLE_KEYCLOAK_ISSUER": "https://keycloak.example/realms/platform", "CONSOLE_KEYCLOAK_CLIENT_ID": "console",
 		"CONSOLE_KEYCLOAK_CLIENT_SECRET": "s3cret-value", "CONSOLE_KEYCLOAK_REDIRECT_URI": "https://console.afyapoa.example/auth/callback",
+		"CONSOLE_STAFF_KEYCLOAK_ISSUER": "https://keycloak.example/realms/afya", "CONSOLE_STAFF_KEYCLOAK_ADMIN_CLIENT_ID": "afya-admin",
+		"CONSOLE_STAFF_KEYCLOAK_ADMIN_CLIENT_SECRET": "s3cret-admin", "AFYA_WEB_BASE": "https://afyapoa.example",
 		"INFISICAL_URL": "https://infisical.example", "INFISICAL_CLIENT_ID": "id", "INFISICAL_CLIENT_SECRET": "secret",
 		"INFISICAL_PROJECT_ID": "proj", "INFISICAL_ENVIRONMENT": "prod",
 	}
@@ -35,7 +37,7 @@ func TestTheConfigurationNamesEverythingThatIsMissingAndNeverTheValues(t *testin
 	if err == nil {
 		t.Fatal("an empty environment was accepted")
 	}
-	for _, name := range []string{"CONSOLE_DATABASE_URL", "CONSOLE_WEB_BASE", "AFYA_HASH_KEY", "CONSOLE_KEYCLOAK_ISSUER", "CONSOLE_KEYCLOAK_CLIENT_SECRET", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID"} {
+	for _, name := range []string{"CONSOLE_DATABASE_URL", "CONSOLE_WEB_BASE", "AFYA_HASH_KEY", "CONSOLE_KEYCLOAK_ISSUER", "CONSOLE_KEYCLOAK_CLIENT_SECRET", "CONSOLE_STAFF_KEYCLOAK_ADMIN_CLIENT_SECRET", "AFYA_WEB_BASE", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("%s is not named in %q", name, err)
 		}

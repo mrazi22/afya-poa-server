@@ -25,6 +25,13 @@ type config struct {
 	KeycloakClientSecret string
 	KeycloakRedirectURI  string
 
+	// The staff realm, where clinics get an organisation, and the service-account client that makes it.
+	StaffKeycloakIssuer      string
+	StaffKeycloakAdminID     string
+	StaffKeycloakAdminSecret string
+	// ClinicWebBase is the clinics' web app's address: where the owner's invitation link points.
+	ClinicWebBase string
+
 	InfisicalURL          string
 	InfisicalClientID     string
 	InfisicalClientSecret string
@@ -63,6 +70,10 @@ func load(getenv func(string) string, what need) (config, error) {
 	c.KeycloakClientID = get("CONSOLE_KEYCLOAK_CLIENT_ID", true)
 	c.KeycloakClientSecret = get("CONSOLE_KEYCLOAK_CLIENT_SECRET", true)
 	c.KeycloakRedirectURI = get("CONSOLE_KEYCLOAK_REDIRECT_URI", true)
+	c.StaffKeycloakIssuer = get("CONSOLE_STAFF_KEYCLOAK_ISSUER", true)
+	c.StaffKeycloakAdminID = get("CONSOLE_STAFF_KEYCLOAK_ADMIN_CLIENT_ID", true)
+	c.StaffKeycloakAdminSecret = get("CONSOLE_STAFF_KEYCLOAK_ADMIN_CLIENT_SECRET", true)
+	c.ClinicWebBase = get("AFYA_WEB_BASE", true)
 	c.InfisicalURL = get("INFISICAL_URL", true)
 	c.InfisicalClientID = get("INFISICAL_CLIENT_ID", true)
 	c.InfisicalClientSecret = get("INFISICAL_CLIENT_SECRET", true)
