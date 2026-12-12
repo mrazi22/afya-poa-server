@@ -299,6 +299,29 @@ func (c *Console) Provision(ctx context.Context, clinic ids.ID) (Provisioning, e
 	return c.Prov.Provision(ctx, clinic)
 }
 
+// ReissueOwnerInvitation makes a fresh link for the clinic's first owner and returns it to the operator.
+// It needs a fresh second factor, and its entry is written before the link is made.
+func (c *Console) ReissueOwnerInvitation(ctx context.Context, clinic ids.ID) (ports.OwnerInvitation, error) {
+	if _, err := c.sensitive(ctx); err != nil {
+		return ports.OwnerInvitation{}, err
+	}
+	if _, err := c.Prov.Status(ctx, clinic); err != nil { // ErrNotFound before an entry is made for nothing
+		return ports.OwnerInvitation{}, err
+	}
+	if err := c.record(ctx, ports.FactClinicOwnerLinkIssued, clinic); err != nil {
+		return ports.OwnerInvitation{}, err
+	}
+	return c.Prov.ReissueOwnerInvitation(ctx, clinic)
+}
+
+// OwnerState says whether the clinic's first owner has joined. It carries no address and no link.
+func (c *Console) OwnerState(ctx context.Context, clinic ids.ID) (ports.OwnerState, error) {
+	if _, err := c.operator(ctx); err != nil {
+		return ports.OwnerState{}, err
+	}
+	return c.Prov.OwnerState(ctx, clinic)
+}
+
 // SetupStatus shows where a clinic's setup stands without running anything.
 func (c *Console) SetupStatus(ctx context.Context, clinic ids.ID) (Provisioning, error) {
 	if _, err := c.operator(ctx); err != nil {

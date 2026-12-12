@@ -40,6 +40,8 @@ type ConsoleService interface {
 	List(ctx context.Context, f domain.ListFilter) ([]domain.ClinicSummary, error)
 	Clinic(ctx context.Context, clinic ids.ID) (domain.ClinicDetail, error)
 	Health(ctx context.Context) (domain.Health, error)
+	ReissueOwnerInvitation(ctx context.Context, clinic ids.ID) (ports.OwnerInvitation, error)
+	OwnerState(ctx context.Context, clinic ids.ID) (ports.OwnerState, error)
 }
 
 var _ ConsoleService = (*app.Console)(nil)
@@ -82,6 +84,8 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("POST /v1/platform/clinics", h.signed(h.create)),
 		r("GET /v1/platform/clinics/{id}", h.signed(h.clinic)),
 		r("POST /v1/platform/clinics/{id}/setup", h.signed(h.setup)),
+		r("GET /v1/platform/clinics/{id}/owner", h.signed(h.owner)),
+		r("POST /v1/platform/clinics/{id}/owner-invitation", h.signed(h.reissue)),
 		r("GET /v1/platform/health", h.signed(h.health)),
 	}, nil
 }
@@ -200,6 +204,10 @@ func (h *console) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, domain.ErrSlugTaken):
 		httpx.Error(w, r, http.StatusConflict, "slug_taken")
+	case errors.Is(err, ports.ErrNoOwnerInvitation):
+		httpx.Error(w, r, http.StatusConflict, "no_invitation")
+	case errors.Is(err, app.ErrWrongState):
+		httpx.Error(w, r, http.StatusConflict, "wrong_state")
 	case errors.Is(err, ports.ErrIdempotencyMismatch):
 		httpx.Error(w, r, http.StatusConflict, "id_in_use")
 	case errors.Is(err, domain.ErrInvalid):
@@ -386,6 +394,20 @@ type provisioningJSON struct {
 		Step    string `json:"step"`
 		Message string `json:"message"`
 	} `json:"failed,omitempty"`
+	// OwnerInvitation is the link for the clinic's first owner, shown here once: it is not stored.
+	OwnerInvitation *invitationJSON `json:"owner_invitation,omitempty"`
+}
+
+type invitationJSON struct {
+	Link      string `json:"link"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func invitation(i ports.OwnerInvitation) *invitationJSON {
+	if i.Link == "" {
+		return nil
+	}
+	return &invitationJSON{Link: i.Link, ExpiresAt: i.ExpiresAt.UTC().Format(time.RFC3339)}
 }
 
 func provisioning(p app.Provisioning) provisioningJSON {
@@ -395,6 +417,9 @@ func provisioning(p app.Provisioning) provisioningJSON {
 			Step    string `json:"step"`
 			Message string `json:"message"`
 		}{string(p.Failed.Step), p.Failed.Message}
+	}
+	if p.OwnerInvitation != nil {
+		out.OwnerInvitation = invitation(*p.OwnerInvitation)
 	}
 	return out
 }
@@ -438,6 +463,7 @@ func (h *console) create(w http.ResponseWriter, r *http.Request, _ app.OperatorV
 	if res.Created {
 		status = http.StatusCreated
 	}
+	noStore(w) // the answer may carry the owner's link
 	httpx.JSON(w, status, provisioning(res))
 }
 
@@ -452,7 +478,48 @@ func (h *console) setup(w http.ResponseWriter, r *http.Request, _ app.OperatorVi
 		h.fail(w, r, err)
 		return
 	}
+	noStore(w) // the answer may carry the owner's link
 	httpx.JSON(w, http.StatusOK, provisioning(res))
+}
+
+// owner says whether the clinic's first owner has joined. It carries no address and no link.
+func (h *console) owner(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	st, err := h.svc.OwnerState(r.Context(), id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	out := map[string]string{"status": string(st.Status)}
+	if !st.At.IsZero() {
+		out["at"] = st.At.UTC().Format(time.RFC3339)
+	}
+	noStore(w)
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// reissue makes a fresh link for the clinic's first owner and shows it once.
+func (h *console) reissue(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	inv, err := h.svc.ReissueOwnerInvitation(r.Context(), id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	noStore(w)
+	if inv.Link == "" { // the owner has joined: nothing was written
+		httpx.JSON(w, http.StatusOK, map[string]any{"joined": true})
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"joined": false, "owner_invitation": invitation(inv)})
 }
 
 func (h *console) health(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {

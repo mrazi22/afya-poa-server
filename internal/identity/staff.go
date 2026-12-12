@@ -15,6 +15,7 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
 	"github.com/mrazi22/afya-poa-server/internal/platform/db"
 	"github.com/mrazi22/afya-poa-server/internal/platform/httpx"
+	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 )
 
 // What staff sign-in asks of the world outside Identity.
@@ -135,17 +136,51 @@ type ProvisionerDeps struct {
 	Pool      db.DBTX
 	Hasher    Hasher
 	Directory Directory
-	Mailer    StaffMailer
+	// Mailer delivers the owner's invitation. Nil means it is not mailed: SetUpClinic returns the link
+	// and the console shows it to the operator (ADR 0012).
+	Mailer StaffMailer
 	// Sealer seals the invitation's address with the clinic's key.
 	Sealer  Sealer
 	WebBase string
 	Clock   clock.Clock
 }
 
+// OwnerInvitation is a link for a clinic's first owner. It is returned once and cannot be read back.
+type OwnerInvitation = app.OwnerInvitation
+
+// ReissueRequest is what a fresh link for a clinic's first owner needs.
+type ReissueRequest = app.ReissueRequest
+
+// OwnerState is where a clinic's first owner stands; OwnerStatus is its word.
+type (
+	OwnerState  = ports.OwnerState
+	OwnerStatus = ports.OwnerStatus
+)
+
+// The owner's statuses.
+const (
+	OwnerNone    = ports.OwnerNone
+	OwnerWaiting = ports.OwnerWaiting
+	OwnerExpired = ports.OwnerExpired
+	OwnerJoined  = ports.OwnerJoined
+)
+
+// ErrNoOwnerInvitation is a reissue for a clinic that never had an owner invitation.
+var ErrNoOwnerInvitation = ports.ErrNoOwnerInvitation
+
+// ClinicSetup is what the console process asks of Identity for a clinic: set it up and get the owner's
+// link, get a fresh link, and see whether the owner has joined. Only the platform operator's context
+// may call it.
+type ClinicSetup interface {
+	SetUpClinic(ctx context.Context, r ProvisionRequest) (OwnerInvitation, error)
+	ReissueOwnerInvitation(ctx context.Context, r ReissueRequest) (OwnerInvitation, error)
+	OwnerState(ctx context.Context, clinic ids.ID) (OwnerState, error)
+}
+
 // NewProvisioner returns what Tenancy's creation saga calls from the console process: the clinic's
 // Keycloak organisation and the invitation of its first owner. It is the console-side counterpart of
 // Module.Provisioner, which needs the API's pool and a staff sign-in (ADR 0011).
-func NewProvisioner(d ProvisionerDeps) (ClinicProvisioner, error) {
+func NewProvisioner(d ProvisionerDeps) (ClinicSetup, error) {
 	if d.Pool == nil {
 		return nil, errors.New("identity: ProvisionerDeps needs a Pool")
 	}

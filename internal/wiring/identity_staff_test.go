@@ -128,8 +128,16 @@ func (m *inviteMail) last() identity.InvitationMessage {
 // lateProvisioner lets Tenancy be built before Identity, which itself needs Tenancy.
 type lateProvisioner struct{ p identity.ClinicProvisioner }
 
-func (l *lateProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) error {
-	return wiring.IdentityProvisioner(l.p).ProvisionClinic(ctx, r)
+func (l *lateProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) (tenancy.OwnerInvitation, error) {
+	return wiring.MailedIdentityProvisioner(l.p).ProvisionClinic(ctx, r)
+}
+
+func (l *lateProvisioner) ReissueOwnerInvitation(ctx context.Context, r tenancy.ReissueRequest) (tenancy.OwnerInvitation, error) {
+	return wiring.MailedIdentityProvisioner(l.p).ReissueOwnerInvitation(ctx, r)
+}
+
+func (l *lateProvisioner) OwnerState(ctx context.Context, c ids.ID) (tenancy.OwnerState, error) {
+	return wiring.MailedIdentityProvisioner(l.p).OwnerState(ctx, c)
 }
 
 type staffEnv struct {
@@ -143,13 +151,18 @@ type staffEnv struct {
 	ident   *identity.Module
 	web     http.Handler
 	clinics []ids.ID
+	// vault and hasherKey are shared with a console process built over the same database, so what it
+	// seals and hashes is what this API process opens and compares.
+	vault     *memVault
+	hasherKey []byte
 }
 
 func newStaffEnv(t *testing.T) *staffEnv {
 	t.Helper()
 	owner, _ := migratedPool(t)
 	app := asRole(t, "app_role")
-	hasher, err := crypto.NewKeyedHasher(bytes.Repeat([]byte{5}, crypto.MinKeyBytes))
+	hasherKey := bytes.Repeat([]byte{5}, crypto.MinKeyBytes)
+	hasher, err := crypto.NewKeyedHasher(hasherKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,11 +172,11 @@ func newStaffEnv(t *testing.T) *staffEnv {
 	}
 	e := &staffEnv{
 		t: t, owner: owner, idp: &idp{}, mail: &inviteMail{}, clock: clock.NewFake(time.Now().UTC()),
-		dir: &keycloakAdmin{orgs: map[string]bool{}, enabled: map[string]bool{}},
+		dir: &keycloakAdmin{orgs: map[string]bool{}, enabled: map[string]bool{}}, vault: &memVault{}, hasherKey: hasherKey,
 	}
 	late := &lateProvisioner{}
 	e.tenancy, err = wiring.Tenancy(wiring.TenancyDeps{
-		Vault:   &memVault{},
+		Vault:   e.vault,
 		API:     &tenancy.APIDeps{Pool: app, BaseURL: staffWeb},
 		Console: &tenancy.ConsoleDeps{Pool: asRole(t, "console_role"), Identity: late},
 	})

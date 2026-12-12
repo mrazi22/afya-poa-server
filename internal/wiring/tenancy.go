@@ -62,8 +62,18 @@ func (noVault) Get(context.Context, ids.ID, int) ([]byte, error) {
 
 type noIdentityProvisioning struct{}
 
-func (noIdentityProvisioning) ProvisionClinic(context.Context, tenancy.ProvisionRequest) error {
-	return errors.New("this process has no way to set a clinic up in Identity: the console's database role may not touch Identity's tables (ADR 0010)")
+var errNoIdentitySetup = errors.New("this process has no way to set a clinic up in Identity: the console's database role may not touch Identity's tables (ADR 0010)")
+
+func (noIdentityProvisioning) ProvisionClinic(context.Context, tenancy.ProvisionRequest) (tenancy.OwnerInvitation, error) {
+	return tenancy.OwnerInvitation{}, errNoIdentitySetup
+}
+
+func (noIdentityProvisioning) ReissueOwnerInvitation(context.Context, tenancy.ReissueRequest) (tenancy.OwnerInvitation, error) {
+	return tenancy.OwnerInvitation{}, errNoIdentitySetup
+}
+
+func (noIdentityProvisioning) OwnerState(context.Context, ids.ID) (tenancy.OwnerState, error) {
+	return tenancy.OwnerState{}, errNoIdentitySetup
 }
 
 // TenancyClinics answers Identity's question about a clinic from Tenancy: patients may sign in at an
@@ -129,15 +139,51 @@ func (c tenancyStaffClinics) BySlug(ctx context.Context, slug string) (ids.ID, b
 	return r.ID, true, nil
 }
 
-// IdentityProvisioner is what Tenancy calls to set a clinic up on the Identity side.
-func IdentityProvisioner(p identity.ClinicProvisioner) tenancy.IdentityProvisioner {
+// IdentityProvisioner is what Tenancy calls to set a clinic up on the Identity side from the console
+// process: the organisation and the owner's link, a fresh link, and whether the owner has joined.
+func IdentityProvisioner(p identity.ClinicSetup) tenancy.IdentityProvisioner {
 	return identityProvisioner{p}
 }
 
-type identityProvisioner struct{ p identity.ClinicProvisioner }
+type identityProvisioner struct{ p identity.ClinicSetup }
 
-func (i identityProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) error {
-	return i.p.ProvisionClinic(ctx, identity.ProvisionRequest{Clinic: r.Clinic, Slug: r.Slug, DisplayName: r.DisplayName, OwnerEmail: r.OwnerEmail})
+func (i identityProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) (tenancy.OwnerInvitation, error) {
+	inv, err := i.p.SetUpClinic(ctx, identity.ProvisionRequest{Clinic: r.Clinic, Slug: r.Slug, DisplayName: r.DisplayName, OwnerEmail: r.OwnerEmail})
+	return tenancy.OwnerInvitation{Link: inv.Link, ExpiresAt: inv.ExpiresAt}, err
+}
+
+func (i identityProvisioner) ReissueOwnerInvitation(ctx context.Context, r tenancy.ReissueRequest) (tenancy.OwnerInvitation, error) {
+	inv, err := i.p.ReissueOwnerInvitation(ctx, identity.ReissueRequest{Clinic: r.Clinic, Slug: r.Slug, DisplayName: r.DisplayName})
+	if errors.Is(err, identity.ErrNoOwnerInvitation) {
+		err = tenancy.ErrNoOwnerInvitation
+	}
+	return tenancy.OwnerInvitation{Link: inv.Link, ExpiresAt: inv.ExpiresAt}, err
+}
+
+func (i identityProvisioner) OwnerState(ctx context.Context, clinic ids.ID) (tenancy.OwnerState, error) {
+	st, err := i.p.OwnerState(ctx, clinic)
+	return tenancy.OwnerState{Status: tenancy.OwnerStatus(st.Status), At: st.At}, err
+}
+
+// MailedIdentityProvisioner is what Tenancy calls when the process has a staff sign-in of its own
+// (Identity's Module.Provisioner), which mails the owner's invitation. There is no link to give back,
+// and no fresh link or owner state: those belong to the console process's reviewed door (ADR 0012).
+func MailedIdentityProvisioner(p identity.ClinicProvisioner) tenancy.IdentityProvisioner {
+	return mailedIdentityProvisioner{p}
+}
+
+type mailedIdentityProvisioner struct{ p identity.ClinicProvisioner }
+
+func (m mailedIdentityProvisioner) ProvisionClinic(ctx context.Context, r tenancy.ProvisionRequest) (tenancy.OwnerInvitation, error) {
+	return tenancy.OwnerInvitation{}, m.p.ProvisionClinic(ctx, identity.ProvisionRequest{Clinic: r.Clinic, Slug: r.Slug, DisplayName: r.DisplayName, OwnerEmail: r.OwnerEmail})
+}
+
+func (mailedIdentityProvisioner) ReissueOwnerInvitation(context.Context, tenancy.ReissueRequest) (tenancy.OwnerInvitation, error) {
+	return tenancy.OwnerInvitation{}, errors.New("wiring: a fresh owner link is made by the console process")
+}
+
+func (mailedIdentityProvisioner) OwnerState(context.Context, ids.ID) (tenancy.OwnerState, error) {
+	return tenancy.OwnerState{}, errors.New("wiring: the owner's state is read by the console process")
 }
 
 // LateProvisioner is the Identity side of the clinic saga for a process where Identity's provisioner
@@ -146,25 +192,52 @@ func (i identityProvisioner) ProvisionClinic(ctx context.Context, r tenancy.Prov
 // Until it is filled in, every call fails, which stops the step and leaves the clinic to be retried.
 type LateProvisioner struct {
 	mu sync.RWMutex
-	p  identity.ClinicProvisioner
+	p  identity.ClinicSetup
 }
 
 // Set fills the provisioner in.
-func (l *LateProvisioner) Set(p identity.ClinicProvisioner) {
+func (l *LateProvisioner) Set(p identity.ClinicSetup) {
 	l.mu.Lock()
 	l.p = p
 	l.mu.Unlock()
 }
 
-// ProvisionClinic implements identity.ClinicProvisioner.
-func (l *LateProvisioner) ProvisionClinic(ctx context.Context, r identity.ProvisionRequest) error {
+var errProvisionerNotSet = errors.New("wiring: the provisioner was used before it was set")
+
+func (l *LateProvisioner) get() (identity.ClinicSetup, error) {
 	l.mu.RLock()
-	p := l.p
-	l.mu.RUnlock()
-	if p == nil {
-		return errors.New("wiring: the provisioner was used before it was set")
+	defer l.mu.RUnlock()
+	if l.p == nil {
+		return nil, errProvisionerNotSet
 	}
-	return p.ProvisionClinic(ctx, r)
+	return l.p, nil
+}
+
+// SetUpClinic implements identity.ClinicSetup.
+func (l *LateProvisioner) SetUpClinic(ctx context.Context, r identity.ProvisionRequest) (identity.OwnerInvitation, error) {
+	p, err := l.get()
+	if err != nil {
+		return identity.OwnerInvitation{}, err
+	}
+	return p.SetUpClinic(ctx, r)
+}
+
+// ReissueOwnerInvitation implements identity.ClinicSetup.
+func (l *LateProvisioner) ReissueOwnerInvitation(ctx context.Context, r identity.ReissueRequest) (identity.OwnerInvitation, error) {
+	p, err := l.get()
+	if err != nil {
+		return identity.OwnerInvitation{}, err
+	}
+	return p.ReissueOwnerInvitation(ctx, r)
+}
+
+// OwnerState implements identity.ClinicSetup.
+func (l *LateProvisioner) OwnerState(ctx context.Context, clinic ids.ID) (identity.OwnerState, error) {
+	p, err := l.get()
+	if err != nil {
+		return identity.OwnerState{}, err
+	}
+	return p.OwnerState(ctx, clinic)
 }
 
 // ConsoleProvisionerDeps is what the console process gives to set clinics up in Identity.
@@ -173,8 +246,8 @@ type ConsoleProvisionerDeps struct {
 	Pool      db.DBTX
 	Hasher    identity.Hasher
 	Directory identity.Directory
-	// Mailer delivers the owner's invitation. Nil means a stand-in that refuses, because Messaging is
-	// not built: the invitation is then written and the step fails, and a retry writes another.
+	// Mailer delivers the owner's invitation. Nil means it is not mailed: the link goes back to the
+	// operator, who passes it on (ADR 0012), until Messaging exists.
 	Mailer identity.StaffMailer
 	// Tenancy gives the clinic's key to seal the owner's address.
 	Tenancy tenancy.Tenancy
@@ -183,10 +256,7 @@ type ConsoleProvisionerDeps struct {
 }
 
 // ConsoleProvisioner builds what Tenancy's saga calls from the console process.
-func ConsoleProvisioner(d ConsoleProvisionerDeps) (identity.ClinicProvisioner, error) {
-	if d.Mailer == nil {
-		d.Mailer = noStaffMailer{}
-	}
+func ConsoleProvisioner(d ConsoleProvisionerDeps) (identity.ClinicSetup, error) {
 	return identity.NewProvisioner(identity.ProvisionerDeps{
 		Pool: d.Pool, Hasher: d.Hasher, Directory: d.Directory, Mailer: d.Mailer,
 		Sealer: ClinicSealer(d.Tenancy), WebBase: d.WebBase, Clock: d.Clock,
@@ -245,6 +315,7 @@ var consoleActions = map[tenancy.Fact]audit.ActionKey{
 	tenancy.FactConsoleLogin:          audit.TenancyConsoleLoginSucceeded,
 	tenancy.FactClinicCreateRequested: audit.TenancyClinicCreateRequested,
 	tenancy.FactClinicSetupRun:        audit.TenancyClinicSetupRun,
+	tenancy.FactClinicOwnerLinkIssued: audit.TenancyClinicOwnerLinkIssued,
 }
 
 type consoleFacts struct{ a audit.Audit }

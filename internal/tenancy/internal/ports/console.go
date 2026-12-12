@@ -33,6 +33,7 @@ const (
 	FactConsoleLogin          Fact = "console.login.succeeded"
 	FactClinicCreateRequested Fact = "clinic.create_requested"
 	FactClinicSetupRun        Fact = "clinic.setup_run"
+	FactClinicOwnerLinkIssued Fact = "clinic.owner_link_issued"
 )
 
 // Subject is what a fact was done to: a kind such as "clinic" and the id.

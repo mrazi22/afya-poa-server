@@ -39,8 +39,8 @@ Run against the real server (follow-up to the first version of this ADR):
 
 ## Not verified, and not done
 
-- **No mail is sent.** The owner's invitation is written and the Keycloak organisation is made, but delivering the mail is Messaging's, which is not built. The console process uses a stand-in that refuses, so a clinic created through it stops at PENDING_SETUP with its identity step failed, and a retry writes a fresh invitation (the earlier link would have worked but nobody received it). With a recording mailer the whole saga completes (tested). What delivers the mail (the Messaging module, an SMTP adapter, or showing the link to the operator) is a decision for the user.
+- **No mail is sent.** *(As merged in PR 11; settled in [ADR 0012](0012-owner-link-shown-to-the-operator.md): the console shows the link to the operator, and a fresh one can be asked for.)* The owner's invitation is written and the Keycloak organisation is made, but delivering the mail is Messaging's, which is not built. The console process uses a stand-in that refuses, so a clinic created through it stops at PENDING_SETUP with its identity step failed, and a retry writes a fresh invitation (the earlier link would have worked but nobody received it). With a recording mailer the whole saga completes (tested). What delivers the mail (the Messaging module, an SMTP adapter, or showing the link to the operator) is a decision for the user.
 - The staff-side sign-in of the API process has not been run against the real Keycloak through HTTP: the adapters were, and the console's HTTP path was.
 - The production Keycloak realm, its client registrations and the real host names do not exist yet.
-- The owner's invitation is still not on the audit trail.
+- The owner's invitation is still not on the audit trail. *(Showing a fresh link is, ADR 0012; the first invitation is covered by the clinic's creation entry.)*
 - Everything listed in ADR 0010 that this does not mention.

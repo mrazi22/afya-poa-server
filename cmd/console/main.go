@@ -210,8 +210,7 @@ func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, fun
 	}
 	prov, err := wiring.ConsoleProvisioner(wiring.ConsoleProvisionerDeps{
 		Pool: pool, Hasher: hasher, Directory: staffAdmin, Tenancy: mod.Tenancy(), WebBase: cfg.ClinicWebBase,
-		// Mailer is left to the stand-in that refuses: Messaging is not built, so the owner's invitation is
-		// written and the step fails until something can send it (ADR 0011).
+		// No Mailer: Messaging is not built, so the owner's link is shown to the operator (ADR 0012).
 	})
 	if err != nil {
 		return fail(err)

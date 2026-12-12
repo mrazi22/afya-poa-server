@@ -30,4 +30,12 @@ var (
 		Category: domain.Platform, Retention: domain.RetainFinancial,
 		Subjects: []string{"clinic"}, SubjectRequired: true,
 	})
+
+	// TenancyClinicOwnerLinkIssued: the operator asked for a fresh link for a clinic's first owner and
+	// was shown it. Written before the link is made. The link itself is never in the entry; the subject
+	// is the clinic.
+	TenancyClinicOwnerLinkIssued = define("tenancy", "clinic.owner_link_issued", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
 )
