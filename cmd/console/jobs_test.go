@@ -125,3 +125,72 @@ func TestARunThatDidSomethingSaysSoAndOneCutShortByShutdownSaysNothing(t *testin
 		t.Errorf("a run cut short: runs %d, logs %q", g.count(), logs2.String())
 	}
 }
+
+type fakeAlerts struct {
+	mu   sync.Mutex
+	runs int
+	err  error
+	ran  chan struct{}
+}
+
+func (f *fakeAlerts) RunAlerts(context.Context) (tenancy.AlertRun, error) {
+	f.mu.Lock()
+	f.runs++
+	err := f.err
+	f.mu.Unlock()
+	select {
+	case f.ran <- struct{}{}:
+	default:
+	}
+	return tenancy.AlertRun{}, err
+}
+
+func (f *fakeAlerts) count() int { f.mu.Lock(); defer f.mu.Unlock(); return f.runs }
+
+func TestTheAlertsAreReadAtOnceThenOnEveryTickAndStopWithTheConsole(t *testing.T) {
+	f := &fakeAlerts{ran: make(chan struct{}, 100)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runAlerts(ctx, f, 5*time.Millisecond, slog.New(slog.NewTextHandler(&syncBuf{}, nil)))
+		close(done)
+	}()
+	deadline := time.After(5 * time.Second)
+	for f.count() < 3 {
+		select {
+		case <-f.ran:
+		case <-deadline:
+			t.Fatalf("only %d reads", f.count())
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the alerts did not stop with the console")
+	}
+	n := f.count()
+	time.Sleep(30 * time.Millisecond)
+	if f.count() != n {
+		t.Error("the alerts kept being read after the console stopped")
+	}
+}
+
+func TestAnAlertReadThatFailsIsLoggedAndTheNextOneTries(t *testing.T) {
+	f := &fakeAlerts{ran: make(chan struct{}, 100), err: errors.New("the database is down")}
+	logs := &syncBuf{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go runAlerts(ctx, f, 5*time.Millisecond, slog.New(slog.NewTextHandler(logs, nil)))
+	deadline := time.After(5 * time.Second)
+	for f.count() < 2 {
+		select {
+		case <-f.ran:
+		case <-deadline:
+			t.Fatalf("only %d reads", f.count())
+		}
+	}
+	if !strings.Contains(logs.String(), "the alerts could not be read") || !strings.Contains(logs.String(), "the database is down") {
+		t.Errorf("log: %s", logs.String())
+	}
+}

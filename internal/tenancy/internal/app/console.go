@@ -53,6 +53,7 @@ type Console struct {
 	Bill    *Billing
 	Content *Content
 	Exit    *Exit
+	Watch   *AlertWatch // optional: built over Reader when absent
 	Clock   clock.Clock
 	Log     *slog.Logger
 }
@@ -68,6 +69,13 @@ func NewConsole(c *Console) (*Console, error) {
 	}
 	if c.Log == nil {
 		c.Log = slog.Default()
+	}
+	if c.Watch == nil {
+		w, err := NewAlertWatch(&AlertWatch{Reader: c.Reader, Clock: c.Clock, Log: c.Log})
+		if err != nil {
+			return nil, err
+		}
+		c.Watch = w
 	}
 	return c, nil
 }
@@ -424,6 +432,14 @@ func (c *Console) Clinic(ctx context.Context, clinic ids.ID) (domain.ClinicDetai
 		return domain.ClinicDetail{}, ErrNotFound
 	}
 	return d, nil
+}
+
+// Alerts returns the alerts that are firing, for a signed-in operator.
+func (c *Console) Alerts(ctx context.Context) (AlertReport, error) {
+	if _, err := c.operator(ctx); err != nil {
+		return AlertReport{}, err
+	}
+	return c.Watch.Report(ctx)
 }
 
 // Health returns the platform's counts.

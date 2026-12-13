@@ -121,4 +121,7 @@ type ConsoleReader interface {
 	List(ctx context.Context, f domain.ListFilter) ([]domain.ClinicSummary, error)
 	Detail(ctx context.Context, clinic ids.ID) (domain.ClinicDetail, bool, error)
 	Health(ctx context.Context, now time.Time) (domain.Health, error)
+	// Signals reads, in one snapshot, the numbers the alerts' rules use. now is this process's clock; the
+	// reader also reads the database's, so a drift between them shows.
+	Signals(ctx context.Context, now time.Time) (domain.Signals, error)
 }

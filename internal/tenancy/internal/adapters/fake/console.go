@@ -268,6 +268,7 @@ type Reader struct {
 	Clinics []domain.ClinicSummary
 	Details map[ids.ID]domain.ClinicDetail
 	Counts  domain.Health
+	Sig     domain.Signals
 	Err     error
 	Last    domain.ListFilter
 }
@@ -288,6 +289,15 @@ func (r *Reader) Detail(_ context.Context, id ids.ID) (domain.ClinicDetail, bool
 	defer r.mu.Unlock()
 	d, ok := r.Details[id]
 	return d, ok, r.Err
+}
+
+// Signals implements ports.ConsoleReader: what a test set in Sig, stamped with now.
+func (r *Reader) Signals(_ context.Context, now time.Time) (domain.Signals, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sig := r.Sig
+	sig.At = now
+	return sig, r.Err
 }
 
 // Health implements ports.ConsoleReader.

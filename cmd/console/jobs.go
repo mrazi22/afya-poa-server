@@ -39,3 +39,28 @@ func runJobs(ctx context.Context, jobs tenancy.BillingJobs, every time.Duration,
 		}
 	}
 }
+
+// alertsEvery is how often the alerts' rules are read. They only read, so five minutes costs nothing, and it is the
+// time a stuck saga or a drifting clock waits before the log says so.
+const alertsEvery = 5 * time.Minute
+
+// runAlerts evaluates the alerts' rules once now and then every interval until ctx ends. What it says goes to the
+// log (an alert firing, repeated, or cleared); a pass that fails is logged and the next one tries again.
+func runAlerts(ctx context.Context, jobs tenancy.AlertJobs, every time.Duration, log *slog.Logger) {
+	run := func() {
+		if _, err := jobs.RunAlerts(ctx); err != nil && ctx.Err() == nil {
+			log.Error("console: the alerts could not be read", "error", err)
+		}
+	}
+	run()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			run()
+		}
+	}
+}

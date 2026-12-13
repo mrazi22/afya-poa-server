@@ -130,8 +130,10 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) in
 	// The billing-day batch and the late-payment clock run beside the server, and stop with it.
 	jobsCtx, stopJobs := context.WithCancel(ctx)
 	jobsDone := make(chan struct{})
+	alertsDone := make(chan struct{})
 	go func() { defer close(jobsDone); runJobs(jobsCtx, jobs, jobsEvery, log) }()
-	defer func() { stopJobs(); <-jobsDone }()
+	go func() { defer close(alertsDone); runAlerts(jobsCtx, jobs, alertsEvery, log) }()
+	defer func() { stopJobs(); <-jobsDone; <-alertsDone }()
 
 	srv := &http.Server{
 		Addr: cfg.Addr, Handler: h,
@@ -157,7 +159,7 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) in
 
 // build wires the console from its configuration. It is separate from serve so a test can build the
 // handler without listening.
-func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, tenancy.BillingJobs, func(), error) {
+func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, tenancy.ConsoleJobs, func(), error) {
 	hasher, err := crypto.NewKeyedHasher(cfg.HashKey)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("AFYA_HASH_KEY: %w", err)
@@ -170,7 +172,7 @@ func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, ten
 		pool.Close()
 		return nil, nil, nil, errors.New("cannot reach the database")
 	}
-	fail := func(err error) (http.Handler, tenancy.BillingJobs, func(), error) {
+	fail := func(err error) (http.Handler, tenancy.ConsoleJobs, func(), error) {
 		pool.Close()
 		return nil, nil, nil, err
 	}
@@ -228,5 +230,5 @@ func build(ctx context.Context, cfg config, log *slog.Logger) (http.Handler, ten
 		return fail(err)
 	}
 	late.Set(prov)
-	return wiring.ConsoleHandler(log, mod), mod.BillingJobs(), pool.Close, nil
+	return wiring.ConsoleHandler(log, mod), mod.Jobs(), pool.Close, nil
 }

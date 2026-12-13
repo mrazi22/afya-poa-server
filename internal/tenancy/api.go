@@ -299,6 +299,21 @@ type BillingJobs interface {
 	RunJobs(ctx context.Context) (JobReport, error)
 }
 
+// AlertJobs is the alerts' watch: it evaluates the rules over the console's counts and says in the log what
+// changed. It is read-only and safe to run as often as wanted.
+type AlertJobs interface {
+	RunAlerts(ctx context.Context) (AlertRun, error)
+}
+
+// ConsoleJobs is everything the console process runs on a timer.
+type ConsoleJobs interface {
+	BillingJobs
+	AlertJobs
+}
+
+// AlertRun is what one pass of the watch did.
+type AlertRun = app.AlertRun
+
 // JobReport is what one run of the billing jobs did.
 type JobReport = app.JobReport
 

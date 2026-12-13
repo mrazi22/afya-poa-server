@@ -483,6 +483,40 @@ func TestHealthIsCountsOnly(t *testing.T) {
 	}
 }
 
+func TestAlertsAreAFixedSentenceACountAndIdsAndNeedASession(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	clinic := ids.New()
+	r.reader.Sig = domain.Signals{StuckExits: domain.Hits{N: 3, Clinics: []ids.ID{clinic}}, GateChanges: 1}
+	w := r.do(call{method: "GET", path: "/v1/platform/alerts", cookie: cookie})
+	body := r.json(w)
+	list, _ := body["alerts"].([]any)
+	if w.Code != 200 || len(list) != 2 || w.Header().Get("Cache-Control") != "no-store" || body["at"] == "" {
+		t.Fatalf("alerts: %d %s", w.Code, w.Body.String())
+	}
+	first, _ := list[0].(map[string]any)
+	clinics, _ := first["clinics"].([]any)
+	if first["key"] != "exit_saga_stuck" || first["severity"] != "CRITICAL" || first["count"] != float64(3) || len(clinics) != 1 || clinics[0] != clinic.String() ||
+		first["runbook"] != "docs/runbooks/stuck-saga.md" || first["summary"] != "A clinic's export or erasure has been running for more than a day." {
+		t.Errorf("the first alert: %v", first)
+	}
+	if second, _ := list[1].(map[string]any); second["key"] != "real_data_gate_changed" || len(second["clinics"].([]any)) != 0 {
+		t.Errorf("the second alert: %v", second)
+	}
+	// No alerts is an empty list, not null.
+	r.reader.Sig = domain.Signals{}
+	if w := r.do(call{method: "GET", path: "/v1/platform/alerts", cookie: cookie}); !strings.Contains(w.Body.String(), `"alerts":[]`) {
+		t.Errorf("nothing firing: %s", w.Body.String())
+	}
+	if w := r.do(call{method: "GET", path: "/v1/platform/alerts"}); w.Code != nethttp.StatusUnauthorized {
+		t.Errorf("with no session: %d", w.Code)
+	}
+	r.reader.Err = errors.New("pq: password authentication failed for user console")
+	if w := r.do(call{method: "GET", path: "/v1/platform/alerts", cookie: cookie}); w.Code != nethttp.StatusInternalServerError || strings.Contains(w.Body.String(), "password") {
+		t.Errorf("a failing read: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestSigningOutEndsTheSessionAndClearsTheCookie(t *testing.T) {
 	r := newRig(t)
 	cookie := r.signIn()

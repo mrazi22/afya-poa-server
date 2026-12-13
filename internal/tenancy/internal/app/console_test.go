@@ -396,6 +396,9 @@ func TestNothingRunsWithoutTheContextAuthenticateReturns(t *testing.T) {
 		if _, err := r.c.Health(ctx); !errors.Is(err, app.ErrNoConsoleSession) {
 			t.Errorf("%s, Health: %v", name, err)
 		}
+		if _, err := r.c.Alerts(ctx); !errors.Is(err, app.ErrNoConsoleSession) {
+			t.Errorf("%s, Alerts: %v", name, err)
+		}
 		if _, err := r.c.CreateClinic(ctx, form("nope")); !errors.Is(err, app.ErrNoConsoleSession) {
 			t.Errorf("%s, CreateClinic: %v", name, err)
 		}
@@ -481,6 +484,9 @@ func TestAContextWhoseCallerIsNotThePlatformOperatorRunsNothing(t *testing.T) {
 	} {
 		if _, err := r.c.Health(principal.With(ctx, p)); !errors.Is(err, app.ErrNoConsoleSession) {
 			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := r.c.Alerts(principal.With(ctx, p)); !errors.Is(err, app.ErrNoConsoleSession) {
+			t.Errorf("%s, Alerts: %v", name, err)
 		}
 	}
 }
