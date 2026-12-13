@@ -45,4 +45,15 @@ func TestAgainstARealInfisical(t *testing.T) {
 	if string(first) != string(again) {
 		t.Error("a second Create changed the key")
 	}
+	// The test cleans up after itself, which is also the check that a key can be destroyed: it is gone, and
+	// destroying it again is not an error.
+	if err := v.Destroy(ctx, c, 1); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	if _, err := v.Get(ctx, c, 1); !errors.Is(err, ports.ErrKeyNotFound) {
+		t.Errorf("a destroyed key reads back: %v", err)
+	}
+	if err := v.Destroy(ctx, c, 1); err != nil {
+		t.Errorf("destroying a key that is gone: %v", err)
+	}
 }

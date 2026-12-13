@@ -23,6 +23,12 @@ import (
 // per year, so the test owns the counter of that year and leaves it as it found it).
 func newBillingEnv(t *testing.T, clk *clock.Fake) *consoleEnv {
 	t.Helper()
+	return newBillingEnvWith(t, clk, nil, &memVault{})
+}
+
+// newBillingEnvWith is the same with the way out's modules and object store set, and the vault the test keeps.
+func newBillingEnvWith(t *testing.T, clk *clock.Fake, exit *tenancy.ExitDeps, vault *memVault) *consoleEnv {
+	t.Helper()
 	owner, _ := migratedPool(t)
 	testkit.Exclusive(t, owner, "tenancy.billing") // the batch looks at every clinic: no other package's billing test at the same time
 	reset := func() {
@@ -43,10 +49,10 @@ func newBillingEnv(t *testing.T, clk *clock.Fake) *consoleEnv {
 	}
 	e := &consoleEnv{t: t, owner: owner, kc: &stubKeycloak{}, ident: &recordingIdentity{}, now: clk.Now}
 	e.mod, err = wiring.Tenancy(wiring.TenancyDeps{
-		Clock: clk, Vault: &memVault{},
+		Clock: clk, Vault: vault,
 		API: &tenancy.APIDeps{Pool: pool, BaseURL: "https://afyapoa.example"},
 		Console: &tenancy.ConsoleDeps{
-			Pool: pool, Identity: e.ident,
+			Pool: pool, Identity: e.ident, Exit: exit,
 			SignIn: &tenancy.SignInDeps{OIDC: wiring.ConsoleOIDC(consoleOIDCAdapter{e.kc}), Facts: wiring.ConsoleFacts(trail.Audit()), Hasher: hasher, WebBase: consoleWeb},
 		},
 	})

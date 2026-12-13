@@ -481,6 +481,10 @@ type JobReport struct {
 	Changed   []domain.ClockOutcome
 	Reminders int
 	Failures  int
+	// Archived is how many clinics the exit's clock sealed (90 days suspended for non-payment or closure) and
+	// ExpiredBundles how many unconfirmed export bundles it expired.
+	Archived       int
+	ExpiredBundles int
 }
 
 // RunJobs is the billing-day batch and the late-payment clock, run by the console process's ticker.

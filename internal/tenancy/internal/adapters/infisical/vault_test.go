@@ -30,6 +30,9 @@ type fakeInfisical struct {
 	failPost  int      // answer this status to a create instead of making it
 	seen      []string // every URL, to prove the key is never in one
 	posts     atomic.Int32
+	failDel   int               // answer this status to a delete instead of making it
+	deleted   []string          // the names that were deleted
+	delBody   map[string]string // what the last delete said about the scope
 }
 
 func (f *fakeInfisical) handler() http.Handler {
@@ -92,6 +95,27 @@ func (f *fakeInfisical) handler() http.Handler {
 				return
 			}
 			f.secrets[name] = in["secretValue"]
+			write(200, map[string]any{"secret": map[string]string{"secretKey": name}})
+		case http.MethodDelete:
+			b, _ := io.ReadAll(r.Body)
+			var in map[string]string
+			_ = json.Unmarshal(b, &in)
+			f.delBody = in
+			if f.failDel != 0 {
+				write(f.failDel, map[string]string{"message": "refused"})
+				return
+			}
+			if in["workspaceId"] != "proj" || in["environment"] != "prod" || in["secretPath"] != "/keys" {
+				write(400, map[string]string{"message": "wrong scope"})
+				return
+			}
+			if _, ok := f.secrets[name]; !ok {
+				// The words the real server uses for a delete (seen against a local Infisical).
+				write(404, map[string]string{"message": "Secret not found", "error": "NotFound"})
+				return
+			}
+			delete(f.secrets, name)
+			f.deleted = append(f.deleted, name)
 			write(200, map[string]any{"secret": map[string]string{"secretKey": name}})
 		default:
 			write(405, nil)
@@ -286,5 +310,92 @@ func TestConfigurationIsChecked(t *testing.T) {
 	local.BaseURL = "http://localhost:8080"
 	if _, err := infisical.New(local); err != nil {
 		t.Errorf("localhost over http: %v", err)
+	}
+}
+
+func TestDestroyingAKeyDeletesOnlyThatVersionAndAMissingKeyIsAlreadyGone(t *testing.T) {
+	f := &fakeInfisical{}
+	v := newVault(t, f)
+	ctx, c, other := context.Background(), ids.New(), ids.New()
+	for _, k := range []struct {
+		clinic  ids.ID
+		version int
+	}{{c, 1}, {c, 2}, {other, 1}} {
+		if err := v.Create(ctx, k.clinic, k.version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := v.Destroy(ctx, c, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Get(ctx, c, 1); !errors.Is(err, ports.ErrKeyNotFound) {
+		t.Errorf("the destroyed key reads back: %v", err)
+	}
+	if _, err := v.Get(ctx, c, 2); err != nil {
+		t.Errorf("another version of the clinic was destroyed: %v", err)
+	}
+	if _, err := v.Get(ctx, other, 1); err != nil {
+		t.Errorf("another clinic's key was destroyed: %v", err)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != infisical.SecretName(c, 1) {
+		t.Errorf("deleted %v", f.deleted)
+	}
+	if f.delBody["workspaceId"] != "proj" || f.delBody["environment"] != "prod" || f.delBody["secretPath"] != "/keys" || f.delBody["type"] != "shared" {
+		t.Errorf("the delete said %v", f.delBody)
+	}
+	// Doing it again is success: what was wanted is true.
+	if err := v.Destroy(ctx, c, 1); err != nil {
+		t.Errorf("destroying a key that is gone: %v", err)
+	}
+	if err := v.Destroy(ctx, c, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Destroy(ctx, c, 0); err == nil {
+		t.Error("version 0 was accepted")
+	}
+	for _, u := range f.seen {
+		if strings.Contains(u, "secretValue") {
+			t.Errorf("a value is in a URL: %s", u)
+		}
+	}
+}
+
+func TestADestroyThatIsNotSureTheKeyIsGoneIsAnError(t *testing.T) {
+	f := &fakeInfisical{}
+	v := newVault(t, f)
+	ctx, c := context.Background(), ids.New()
+	if err := v.Create(ctx, c, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []int{400, 401, 403, 500, 503} {
+		f.failDel = code
+		err := v.Destroy(ctx, c, 1)
+		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(code)) {
+			t.Errorf("status %d: %v", code, err)
+		}
+	}
+	f.failDel = 0
+	if _, err := v.Get(ctx, c, 1); err != nil {
+		t.Errorf("the key went missing though no delete succeeded: %v", err)
+	}
+}
+
+func TestANotFoundThatIsNotAMissingSecretIsNotAnAlreadyDestroyedKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/universal-auth/login" {
+			_, _ = w.Write([]byte(`{"accessToken":"tok1","expiresIn":7200,"tokenType":"Bearer"}`))
+			return
+		}
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"message":"Environment with slug 'prod' not found"}`))
+	}))
+	defer srv.Close()
+	v, err := infisical.New(infisical.Config{BaseURL: srv.URL, ClientID: "id", ClientSecret: "secret", ProjectID: "proj", Environment: "prod", SecretPath: "/keys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Destroy(context.Background(), ids.New(), 1); err == nil {
+		t.Error("a missing environment read as a destroyed key: the key may still be there")
 	}
 }

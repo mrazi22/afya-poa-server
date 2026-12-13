@@ -46,6 +46,26 @@ var leakSeeds = map[string]testkit.LeakSeed{
 		return err
 	},
 
+	"tenancy.export_bundle": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		_, err := seedBundle(ctx, tx, clinic)
+		return err
+	},
+	"tenancy.export_part": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		b, err := seedBundle(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO tenancy.export_part (bundle_id, clinic_id, module, status, updated_at) VALUES ($1, $2, 'intake', 'DONE', now())`, b, clinic)
+		return err
+	},
+	"tenancy.erasure": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO tenancy.erasure (clinic_id, status, created_at) VALUES ($1, 'AWAITING_CONFIRMATION', now())`, clinic)
+		return err
+	},
+
 	"tenancy.manual_check": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		if err := seedClinic(ctx, tx, clinic); err != nil {
 			return err
@@ -203,6 +223,18 @@ func seedClinic(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		ON CONFLICT (clinic_id) DO NOTHING`,
 		clinic, "seed-"+clinic.String()[24:])
 	return err
+}
+
+// seedBundle inserts an export bundle that is still being built, for a record to refer to.
+func seedBundle(ctx context.Context, tx pgx.Tx, clinic ids.ID) (ids.ID, error) {
+	if err := seedClinic(ctx, tx, clinic); err != nil {
+		return ids.ID{}, err
+	}
+	id := ids.New()
+	_, err := tx.Exec(ctx, `
+		INSERT INTO tenancy.export_bundle (bundle_id, clinic_id, status, prefix, requested_by, requested_at)
+		VALUES ($1, $2, 'BUILDING', $3, 'seed', now())`, id, clinic, "clinics/"+clinic.String()+"/exports/"+id.String()+"/")
+	return id, err
 }
 
 // seedOperator inserts a console operator for a record to refer to; the suite's rollback removes it.

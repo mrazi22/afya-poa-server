@@ -151,6 +151,34 @@ func (v *Vault) Create(ctx context.Context, clinic ids.ID, version int) error {
 	return statusError("create a key", status, body)
 }
 
+// Destroy implements ports.Vault: it deletes the secret. A secret that is not there is gone already, which
+// is what the caller wanted, so that is success; any other answer is an error and the key may still exist.
+func (v *Vault) Destroy(ctx context.Context, clinic ids.ID, version int) error {
+	if version < 1 {
+		return errors.New("infisical: key versions start at 1")
+	}
+	payload, err := json.Marshal(map[string]string{
+		"workspaceId": v.cfg.ProjectID,
+		"environment": v.cfg.Environment,
+		"secretPath":  v.cfg.SecretPath,
+		"type":        "shared",
+	})
+	if err != nil {
+		return err
+	}
+	status, body, err := v.do(ctx, http.MethodDelete, "/api/v3/secrets/raw/"+SecretName(clinic, version), payload)
+	if err != nil {
+		return err
+	}
+	switch {
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusNotFound && (isSecretNotFound(body) || isDeleteNotFound(body)):
+		return nil
+	}
+	return statusError("destroy a key", status, body)
+}
+
 // isSecretNotFound tells "this secret does not exist" from the other 404s Infisical gives: an unknown
 // route (a server without this API version), a folder or environment that is not there, a project that
 // is not there. Those are mistakes in the setup and must not read as "make the key": the real server's
@@ -161,6 +189,17 @@ func isSecretNotFound(body []byte) bool {
 	}
 	_ = json.Unmarshal(body, &m)
 	return strings.HasPrefix(m.Message, "Secret with name ") && strings.HasSuffix(m.Message, " not found")
+}
+
+// isDeleteNotFound is the other words the real server uses when a delete finds no such secret ("Secret not
+// found", seen against Infisical running locally). It is exactly that sentence: a missing folder, environment
+// or project has its own words and stays an error.
+func isDeleteNotFound(body []byte) bool {
+	var m struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &m)
+	return m.Message == "Secret not found"
 }
 
 func (v *Vault) query() url.Values {

@@ -58,6 +58,20 @@ func (v *memVault) Get(_ context.Context, c ids.ID, version int) ([]byte, error)
 	return nil, tenancy.ErrKeyNotFound
 }
 
+func (v *memVault) has(c ids.ID, version int) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	_, ok := v.keys[v.name(c, version)]
+	return ok
+}
+
+func (v *memVault) Destroy(_ context.Context, c ids.ID, version int) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.keys, v.name(c, version))
+	return nil
+}
+
 type recordingIdentity struct {
 	mu       sync.Mutex
 	asked    []tenancy.ProvisionRequest
@@ -150,7 +164,7 @@ func (e *tenancyEnv) remove(id ids.ID) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, _ = tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
-	for _, table := range []string{"invoice_milestone", "credit_note", "invoice_payment", "invoice_line", "invoice", "subscription_item", "billing_account", "manual_check_history", "manual_check", "status_history", "provision_step", "clinic_key", "outbox", "clinic"} {
+	for _, table := range []string{"export_part", "export_bundle", "erasure", "invoice_milestone", "credit_note", "invoice_payment", "invoice_line", "invoice", "subscription_item", "billing_account", "manual_check_history", "manual_check", "status_history", "provision_step", "clinic_key", "outbox", "clinic"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM tenancy.`+table+` WHERE clinic_id = $1`, id); err != nil {
 			e.t.Errorf("clean up %s: %v", table, err)
 		}

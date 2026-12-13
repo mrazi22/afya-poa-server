@@ -166,3 +166,54 @@ var (
 		Category: domain.Platform, Retention: domain.RetainFinancial,
 	})
 )
+
+var (
+	// TenancyClinicArchived: the operator sealed a suspended clinic (the clock's 90-day archive is not here:
+	// it is in the status history and the clinic.archived event). The subject is the clinic.
+	TenancyClinicArchived = define("tenancy", "clinic.archived", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicReopened: the operator brought an archived clinic back to ACTIVE before its erasure began.
+	TenancyClinicReopened = define("tenancy", "clinic.reopened", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicExportPrepared: the operator built, or carried on building, a clinic's export bundle for
+	// its owner. The subject is the clinic.
+	TenancyClinicExportPrepared = define("tenancy", "clinic.export_prepared", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicErasureStarted: the operator typed the clinic's name and began its erasure, after the
+	// owner's confirmed export and the cooling-off. Written in the transaction that moves the erasure to
+	// ERASING. The subject is the clinic.
+	TenancyClinicErasureStarted = define("tenancy", "clinic.erasure_started", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicErased: every module reported its data erased and the clinic became a tombstone. Written in
+	// the transaction that does it, with TenancyKeyDestroyed. The subject is the clinic.
+	TenancyClinicErased = define("tenancy", "clinic.erased", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyKeyDestroyed: the clinic's key was destroyed in the secrets store, the last step of its erasure.
+	// The subject is the clinic.
+	TenancyKeyDestroyed = define("tenancy", "key.destroyed", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicDemoReset: the operator reset a DEMO clinic: every module erased its synthetic data. A REAL
+	// clinic is refused before anything is touched. The subject is the clinic.
+	TenancyClinicDemoReset = define("tenancy", "clinic.demo_reset", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+)

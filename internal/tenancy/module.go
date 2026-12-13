@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -57,6 +58,20 @@ type ConsoleDeps struct {
 	Readiness []ReadinessSource
 	// CheckTimeout bounds each module's answer. Zero means five seconds.
 	CheckTimeout time.Duration
+	// Exit turns on the export bundle, the erasure and the demo reset (Tenancy S7).
+	Exit *ExitDeps
+}
+
+// ExitDeps is what the clinic's way out needs. Without it the console still archives, reopens and shows the
+// state, but no bundle can be made and nothing can be erased.
+type ExitDeps struct {
+	// Blobs is the object store for export bundles. Nil means none: no bundle can be made.
+	Blobs BundleStore
+	// Participants are the modules that export and erase their clinic data.
+	Participants []Participant
+	// Required names every module that holds clinic data. While one is not among the Participants, a bundle or an
+	// erasure refuses: a clinic's key is destroyed over data nobody erased, and it would be unreadable but present.
+	Required []string
 }
 
 // SignInDeps is what the console's sign-in needs. Every field is required: a console that could not
@@ -88,7 +103,22 @@ type Module struct {
 	console       *app.Console
 	consoleRoutes []httpx.Route
 	operators     Operators
+	exit          ExitOwner
 	jobs          BillingJobs
+}
+
+// jobRunner runs the billing jobs and the exit's clock together, as the console's ticker calls them.
+type jobRunner struct {
+	bill *app.Billing
+	exit *app.Exit
+}
+
+func (j jobRunner) RunJobs(ctx context.Context) (JobReport, error) {
+	rep, berr := j.bill.RunJobs(ctx)
+	x, xerr := j.exit.RunJobs(ctx)
+	rep.Archived, rep.ExpiredBundles = x.Archived, x.Expired
+	rep.Failures += x.Failures
+	return rep, errors.Join(berr, xerr)
 }
 
 // New returns the module.
@@ -99,7 +129,7 @@ func New(d Deps) (*Module, error) {
 	if d.Clock == nil {
 		d.Clock = clock.System{}
 	}
-	m := &Module{tenancy: off{}, platform: off{}, operators: off{}, jobs: off{}}
+	m := &Module{tenancy: off{}, platform: off{}, operators: off{}, jobs: off{}, exit: off{}}
 
 	if d.API != nil {
 		if d.API.Pool == nil {
@@ -171,9 +201,20 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 	if err != nil {
 		return err
 	}
+	exitDeps := d.Console.Exit
+	if exitDeps == nil {
+		exitDeps = &ExitDeps{}
+	}
+	exit, err := app.NewExit(&app.Exit{
+		Clinics: prov.Console, Store: &postgres.Exit{Pool: d.Console.Pool, Outbox: writer}, Vault: d.Vault, Blobs: exitDeps.Blobs,
+		Participants: exitDeps.Participants, Required: exitDeps.Required, Clock: d.Clock, Log: d.Log,
+	})
+	if err != nil {
+		return err
+	}
 	c, err := app.NewConsole(&app.Console{
 		Store: auth, Reader: &postgres.ConsoleReads{Pool: d.Console.Pool}, OIDC: si.OIDC, Facts: si.Facts,
-		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Bill: bill, Content: content, Clock: d.Clock, Log: d.Log,
+		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Bill: bill, Content: content, Exit: exit, Clock: d.Clock, Log: d.Log,
 	})
 	if err != nil {
 		return err
@@ -182,7 +223,7 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 	if err != nil {
 		return err
 	}
-	m.console, m.consoleRoutes, m.jobs = c, routes, bill
+	m.console, m.consoleRoutes, m.jobs, m.exit = c, routes, jobRunner{bill: bill, exit: exit}, ownerExit{exit}
 	return nil
 }
 
@@ -203,6 +244,10 @@ func (m *Module) ConsoleRoutes() []httpx.Route { return m.consoleRoutes }
 // BillingJobs returns the billing-day batch and the late-payment clock, for the console process's
 // ticker to run. It answers ErrNotConfigured when the process did not build the console's side.
 func (m *Module) BillingJobs() BillingJobs { return m.jobs }
+
+// Exit returns the owner's side of the way out. It answers ErrNotConfigured when the process did not build the
+// console's side.
+func (m *Module) Exit() ExitOwner { return m.exit }
 
 // Operators returns who may use the console. It answers ErrNotConfigured when the process did not
 // build the console's side.
@@ -239,6 +284,25 @@ func (s readSide) RequireSignoff(ctx context.Context, kind SignoffKind, hash []b
 	return s.r.RequireSignoff(ctx, kind, hash)
 }
 
+type ownerExit struct{ e *app.Exit }
+
+func (o ownerExit) RequestClosure(ctx context.Context, clinic ClinicID, owner ids.ID, record Record) error {
+	_, err := o.e.RequestClosure(ctx, clinic, owner, record)
+	return err
+}
+func (o ownerExit) StartExport(ctx context.Context, clinic ClinicID, owner ids.ID, record Record) (ExportBundle, error) {
+	return o.e.StartExport(ctx, clinic, app.OwnerActor(owner), record)
+}
+func (o ownerExit) Bundle(ctx context.Context, clinic ClinicID, bundle ids.ID) (ExportBundle, error) {
+	return o.e.Bundle(ctx, clinic, bundle)
+}
+func (o ownerExit) ConfirmExport(ctx context.Context, clinic ClinicID, bundle ids.ID, typedName string, owner ids.ID, record Record) (Erasure, error) {
+	return o.e.ConfirmExport(ctx, clinic, bundle, typedName, app.OwnerActor(owner), record)
+}
+func (o ownerExit) WriteBundle(ctx context.Context, clinic ClinicID, bundle ids.ID, w io.Writer) error {
+	return o.e.WriteBundle(ctx, clinic, bundle, w)
+}
+
 type writeSide struct{ p *app.Provisioner }
 
 func (s writeSide) CreateClinic(ctx context.Context, in NewClinic) (Provisioning, error) {
@@ -264,17 +328,28 @@ type off struct{}
 func (off) ResolveSlug(context.Context, string) (Resolved, error) {
 	return Resolved{}, ErrNotConfigured
 }
-func (off) Entry(context.Context, string) (EntryPage, error)          { return EntryPage{}, ErrNotConfigured }
-func (off) Profile(context.Context, ClinicID) (Profile, error)        { return Profile{}, ErrNotConfigured }
-func (off) Mode(context.Context, ClinicID) (Mode, error)              { return "", ErrNotConfigured }
-func (off) Access(context.Context, ClinicID) (Access, error)          { return Access{}, ErrNotConfigured }
-func (off) Banner(context.Context, ClinicID) (Banner, error)          { return "", ErrNotConfigured }
-func (off) EntryLink(context.Context, ClinicID) (string, error)       { return "", ErrNotConfigured }
-func (off) CurrentKey(context.Context, ClinicID) (Key, error)         { return Key{}, ErrNotConfigured }
-func (off) KeyVersion(context.Context, ClinicID, int) (Key, error)    { return Key{}, ErrNotConfigured }
-func (off) Setting(context.Context, string) (string, error)           { return "", ErrNotConfigured }
-func (off) OpenCountries(context.Context) ([]string, error)           { return nil, ErrNotConfigured }
-func (off) RequireSignoff(context.Context, SignoffKind, []byte) error { return ErrNotConfigured }
+func (off) Entry(context.Context, string) (EntryPage, error)               { return EntryPage{}, ErrNotConfigured }
+func (off) Profile(context.Context, ClinicID) (Profile, error)             { return Profile{}, ErrNotConfigured }
+func (off) Mode(context.Context, ClinicID) (Mode, error)                   { return "", ErrNotConfigured }
+func (off) Access(context.Context, ClinicID) (Access, error)               { return Access{}, ErrNotConfigured }
+func (off) Banner(context.Context, ClinicID) (Banner, error)               { return "", ErrNotConfigured }
+func (off) EntryLink(context.Context, ClinicID) (string, error)            { return "", ErrNotConfigured }
+func (off) CurrentKey(context.Context, ClinicID) (Key, error)              { return Key{}, ErrNotConfigured }
+func (off) KeyVersion(context.Context, ClinicID, int) (Key, error)         { return Key{}, ErrNotConfigured }
+func (off) Setting(context.Context, string) (string, error)                { return "", ErrNotConfigured }
+func (off) OpenCountries(context.Context) ([]string, error)                { return nil, ErrNotConfigured }
+func (off) RequireSignoff(context.Context, SignoffKind, []byte) error      { return ErrNotConfigured }
+func (off) RequestClosure(context.Context, ClinicID, ids.ID, Record) error { return ErrNotConfigured }
+func (off) StartExport(context.Context, ClinicID, ids.ID, Record) (ExportBundle, error) {
+	return ExportBundle{}, ErrNotConfigured
+}
+func (off) Bundle(context.Context, ClinicID, ids.ID) (ExportBundle, error) {
+	return ExportBundle{}, ErrNotConfigured
+}
+func (off) ConfirmExport(context.Context, ClinicID, ids.ID, string, ids.ID, Record) (Erasure, error) {
+	return Erasure{}, ErrNotConfigured
+}
+func (off) WriteBundle(context.Context, ClinicID, ids.ID, io.Writer) error { return ErrNotConfigured }
 func (off) CreateClinic(context.Context, NewClinic) (Provisioning, error) {
 	return Provisioning{}, ErrNotConfigured
 }

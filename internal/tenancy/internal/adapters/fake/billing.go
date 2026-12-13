@@ -36,6 +36,7 @@ type billing struct {
 	events     []BillingEvent
 	history    []HistoryRow
 	clinics    map[ids.ID]domain.Clinic
+	exit       exitState
 }
 
 // A lineLink is the item a draft line bills and how far it was billed before and after.
@@ -57,7 +58,7 @@ func newBilling() billing {
 	return billing{
 		plans: map[ids.ID]domain.Plan{}, days: map[ids.ID]int{}, items: map[ids.ID]domain.SubscriptionItem{}, itemSeq: map[ids.ID]int{},
 		invoices: map[ids.ID]domain.Invoice{}, links: map[ids.ID][]lineLink{}, references: map[string]bool{},
-		counters: map[string]int{}, milestones: map[string]bool{},
+		counters: map[string]int{}, milestones: map[string]bool{}, exit: newExitState(),
 	}
 }
 
@@ -86,6 +87,7 @@ func (s *Store) transact(f func(b *billing) error) error {
 	b.references, b.counters, b.milestones = cloneMap(s.bill.references), cloneMap(s.bill.counters), cloneMap(s.bill.milestones)
 	b.events, b.history = slices.Clone(s.bill.events), slices.Clone(s.bill.history)
 	b.clinics = cloneMap(s.clinics)
+	b.exit = s.bill.exit.clone()
 	if err := f(&b); err != nil {
 		return err
 	}

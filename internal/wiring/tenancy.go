@@ -59,6 +59,9 @@ func (noVault) Create(context.Context, ids.ID, int) error {
 func (noVault) Get(context.Context, ids.ID, int) ([]byte, error) {
 	return nil, errors.New("the secrets store is not configured")
 }
+func (noVault) Destroy(context.Context, ids.ID, int) error {
+	return errors.New("the secrets store is not configured")
+}
 
 type noIdentityProvisioning struct{}
 
@@ -377,6 +380,14 @@ var consoleActions = map[tenancy.Fact]audit.ActionKey{
 	tenancy.FactCountryEnabled:  audit.TenancyCountryEnabled,
 	tenancy.FactCountryDisabled: audit.TenancyCountryDisabled,
 	tenancy.FactSettingChanged:  audit.TenancySettingChanged,
+
+	tenancy.FactClinicArchived: audit.TenancyClinicArchived,
+	tenancy.FactClinicReopened: audit.TenancyClinicReopened,
+	tenancy.FactExportPrepared: audit.TenancyClinicExportPrepared,
+	tenancy.FactErasureStarted: audit.TenancyClinicErasureStarted,
+	tenancy.FactClinicErased:   audit.TenancyClinicErased,
+	tenancy.FactKeyDestroyed:   audit.TenancyKeyDestroyed,
+	tenancy.FactDemoReset:      audit.TenancyClinicDemoReset,
 }
 
 type consoleFacts struct{ a audit.Audit }
