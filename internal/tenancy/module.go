@@ -88,6 +88,7 @@ type Module struct {
 	console       *app.Console
 	consoleRoutes []httpx.Route
 	operators     Operators
+	jobs          BillingJobs
 }
 
 // New returns the module.
@@ -98,7 +99,7 @@ func New(d Deps) (*Module, error) {
 	if d.Clock == nil {
 		d.Clock = clock.System{}
 	}
-	m := &Module{tenancy: off{}, platform: off{}, operators: off{}}
+	m := &Module{tenancy: off{}, platform: off{}, operators: off{}, jobs: off{}}
 
 	if d.API != nil {
 		if d.API.Pool == nil {
@@ -159,9 +160,15 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 	if err != nil {
 		return err
 	}
+	bill, err := app.NewBilling(&app.Billing{
+		Clinics: prov.Console, Store: &postgres.Billing{Pool: d.Console.Pool, Outbox: writer}, Clock: d.Clock, Log: d.Log,
+	})
+	if err != nil {
+		return err
+	}
 	c, err := app.NewConsole(&app.Console{
 		Store: auth, Reader: &postgres.ConsoleReads{Pool: d.Console.Pool}, OIDC: si.OIDC, Facts: si.Facts,
-		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Clock: d.Clock, Log: d.Log,
+		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Bill: bill, Clock: d.Clock, Log: d.Log,
 	})
 	if err != nil {
 		return err
@@ -170,7 +177,7 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 	if err != nil {
 		return err
 	}
-	m.console, m.consoleRoutes = c, routes
+	m.console, m.consoleRoutes, m.jobs = c, routes, bill
 	return nil
 }
 
@@ -187,6 +194,10 @@ func (m *Module) Routes() []httpx.Route { return m.routes }
 // creating a clinic and the health counts. They are the console process's, never the API's; the module
 // has none unless Deps.Console.SignIn was given.
 func (m *Module) ConsoleRoutes() []httpx.Route { return m.consoleRoutes }
+
+// BillingJobs returns the billing-day batch and the late-payment clock, for the console process's
+// ticker to run. It answers ErrNotConfigured when the process did not build the console's side.
+func (m *Module) BillingJobs() BillingJobs { return m.jobs }
 
 // Operators returns who may use the console. It answers ErrNotConfigured when the process did not
 // build the console's side.
@@ -277,6 +288,7 @@ func (o operatorAdmin) Enable(ctx context.Context, subject string) error {
 func (o operatorAdmin) Disable(ctx context.Context, subject string) error {
 	return setOperator(ctx, o.store, o.clock.Now(), subject, domain.OperatorDisabled)
 }
+func (off) RunJobs(context.Context) (JobReport, error)          { return JobReport{}, ErrNotConfigured }
 func (off) Add(context.Context, string, string) (ids.ID, error) { return ids.ID{}, ErrNotConfigured }
 func (off) Enable(context.Context, string) error                { return ErrNotConfigured }
 func (off) Disable(context.Context, string) error               { return ErrNotConfigured }

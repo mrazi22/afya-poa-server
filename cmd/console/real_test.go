@@ -50,7 +50,7 @@ func TestTheConsoleSignsAnOperatorInThroughARealKeycloak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, closeAll, err := build(context.Background(), cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	h, _, closeAll, err := build(context.Background(), cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,7 @@ func newConsoleRig(t *testing.T) *consoleRig {
 		facts: &fake.Facts{}, reader: &fake.Reader{Details: map[ids.ID]domain.ClinicDetail{}}}
 	r.c, err = app.NewConsole(&app.Console{
 		Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher},
-		Prov: base.prov, Live: base.live, Clock: base.clock,
+		Prov: base.prov, Live: base.live, Bill: base.bill, Clock: base.clock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -453,11 +453,12 @@ func TestSigningOutEndsTheSessionAndSendsTheBrowserToKeycloak(t *testing.T) {
 
 func TestNewConsoleRefusesMissingDependencies(t *testing.T) {
 	r := newConsoleRig(t)
-	full := app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{}, Prov: r.prov}
+	full := app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{}, Prov: r.prov, Live: r.live, Bill: r.bill}
 	for name, mutate := range map[string]func(*app.Console){
 		"store": func(c *app.Console) { c.Store = nil }, "reader": func(c *app.Console) { c.Reader = nil },
 		"oidc": func(c *app.Console) { c.OIDC = nil }, "facts": func(c *app.Console) { c.Facts = nil },
 		"secrets": func(c *app.Console) { c.Secrets = nil }, "provisioner": func(c *app.Console) { c.Prov = nil },
+		"go-live": func(c *app.Console) { c.Live = nil }, "billing": func(c *app.Console) { c.Bill = nil },
 	} {
 		c := full
 		mutate(&c)

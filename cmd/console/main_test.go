@@ -131,7 +131,7 @@ func TestTheConsoleBuildsAndServesItsOwnRoutesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, closeAll, err := build(context.Background(), cfg, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
+	h, _, closeAll, err := build(context.Background(), cfg, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,14 +165,14 @@ func TestTheConsoleBuildsAndServesItsOwnRoutesOnly(t *testing.T) {
 	bad := full(dsn)
 	bad["CONSOLE_KEYCLOAK_ISSUER"] = "not a url"
 	if cfg, err := load(env(bad), needAll); err == nil {
-		if _, _, err := build(context.Background(), cfg, slog.Default()); err == nil {
+		if _, _, _, err := build(context.Background(), cfg, slog.Default()); err == nil {
 			t.Error("a bad issuer was accepted")
 		}
 	}
 	bad = full(dsn)
 	bad["INFISICAL_URL"] = "http://infisical.example" // http is only for localhost
 	cfg, _ = load(env(bad), needAll)
-	if _, _, err := build(context.Background(), cfg, slog.Default()); err == nil || strings.Contains(err.Error(), "secret") {
+	if _, _, _, err := build(context.Background(), cfg, slog.Default()); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("an insecure secrets store: %v", err)
 	}
 }

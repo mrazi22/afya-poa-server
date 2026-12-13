@@ -73,6 +73,80 @@ var leakSeeds = map[string]testkit.LeakSeed{
 		return err
 	},
 
+	"tenancy.billing_account": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		op, err := seedOperator(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO tenancy.billing_account (clinic_id, billing_day, set_by, set_at) VALUES ($1, 5, $2, now())`, clinic, op)
+		return err
+	},
+	"tenancy.subscription_item": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		if err := seedClinic(ctx, tx, clinic); err != nil {
+			return err
+		}
+		plan, err := seedPlan(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO tenancy.subscription_item (item_id, clinic_id, plan_id, starts_on, created_at) VALUES ($1, $2, $3, current_date, now())`,
+			ids.New(), clinic, plan)
+		return err
+	},
+	"tenancy.invoice": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		_, err := seedInvoice(ctx, tx, clinic)
+		return err
+	},
+	"tenancy.invoice_line": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		inv, err := seedDraft(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO tenancy.invoice_line (line_id, invoice_id, clinic_id, position, kind, description, quantity, unit_minor, amount_minor)
+			VALUES ($1, $2, $3, 0, 'PLATFORM', 'Platform fee', 1, 100, 100)`, ids.New(), inv, clinic)
+		return err
+	},
+	"tenancy.invoice_payment": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		inv, err := seedInvoice(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		op, err := seedOperator(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO tenancy.invoice_payment (payment_id, invoice_id, clinic_id, amount_minor, method, reference, received_on, recorded_by, recorded_at)
+			VALUES ($1, $2, $3, 100, 'MPESA', $4, current_date, $5, now())`, ids.New(), inv, clinic, "SEED"+ids.New().String()[24:], op)
+		return err
+	},
+	"tenancy.credit_note": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		inv, err := seedInvoice(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		op, err := seedOperator(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO tenancy.credit_note (credit_id, invoice_id, clinic_id, number, amount_minor, reason, issued_on, issued_by, issued_at)
+			VALUES ($1, $2, $3, $4, 100, 'seed', current_date, $5, now())`, ids.New(), inv, clinic, "SEED-CN-"+ids.New().String(), op)
+		return err
+	},
+	"tenancy.invoice_milestone": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		inv, err := seedInvoice(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO tenancy.invoice_milestone (invoice_id, clinic_id, days_late, raised_at) VALUES ($1, $2, 1, now())`, inv, clinic)
+		return err
+	},
+
 	// The suite rolls the seed back with everything else it does, so the trail keeps nothing.
 	"audit.entry": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		_, err := tx.Exec(ctx, `
@@ -137,6 +211,48 @@ func seedOperator(ctx context.Context, tx pgx.Tx) (ids.ID, error) {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO tenancy.operator (operator_id, subject, display_name, status, created_at)
 		VALUES ($1, $2, 'Seed Operator', 'ACTIVE', now())`, id, "seed-"+id.String())
+	return id, err
+}
+
+// seedPlan inserts a plan for a subscription item to refer to; the suite's rollback removes it.
+func seedPlan(ctx context.Context, tx pgx.Tx) (ids.ID, error) {
+	op, err := seedOperator(ctx, tx)
+	if err != nil {
+		return ids.ID{}, err
+	}
+	id := ids.New()
+	_, err = tx.Exec(ctx, `
+		INSERT INTO tenancy.plan (plan_id, name, kind, period, price_minor, active, changed_by, changed_at)
+		VALUES ($1, 'Seed plan', 'PLATFORM', 'MONTHLY', 100, true, $2, now())`, id, op)
+	return id, err
+}
+
+// seedInvoice inserts an issued invoice of the clinic and returns its id.
+func seedInvoice(ctx context.Context, tx pgx.Tx, clinic ids.ID) (ids.ID, error) {
+	if err := seedClinic(ctx, tx, clinic); err != nil {
+		return ids.ID{}, err
+	}
+	op, err := seedOperator(ctx, tx)
+	if err != nil {
+		return ids.ID{}, err
+	}
+	id := ids.New()
+	_, err = tx.Exec(ctx, `
+		INSERT INTO tenancy.invoice (invoice_id, clinic_id, period_start, period_end, number, status, total_minor, issue_date, due_date, issued_by, created_at)
+		VALUES ($1, $2, '2026-12-01', '2027-01-01', $3, 'ISSUED', 100, '2026-12-01', '2026-12-08', $4, now())`,
+		id, clinic, "SEED-INV-"+id.String(), op)
+	return id, err
+}
+
+// seedDraft inserts a draft invoice of the clinic, the only kind that takes lines.
+func seedDraft(ctx context.Context, tx pgx.Tx, clinic ids.ID) (ids.ID, error) {
+	if err := seedClinic(ctx, tx, clinic); err != nil {
+		return ids.ID{}, err
+	}
+	id := ids.New()
+	_, err := tx.Exec(ctx, `
+		INSERT INTO tenancy.invoice (invoice_id, clinic_id, period_start, period_end, status, total_minor, created_at)
+		VALUES ($1, $2, '2026-12-01', '2027-01-01', 'DRAFT', 100, now())`, id, clinic)
 	return id, err
 }
 

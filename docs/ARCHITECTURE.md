@@ -119,6 +119,8 @@ The console (Tenancy S2) is its own process, `cmd/console`, connecting as a memb
 
 Going live (Tenancy S3): a clinic opens when a checklist computed on the spot passes (Tenancy's own creation steps, each module's registered readiness, the operator's manual items), a REAL clinic additionally needs the platform's real-data gate open (two sign-offs and a typed phrase, fresh second factor), and the opening, with its audit entry and the `clinic.activated` event, is one transaction. A module that errors, panics or is slow is UNKNOWN and blocks. See [ADR 0013](adr/0013-tenancy-s3-go-live.md).
 
+Billing (Tenancy S4): the operator sets plans and a clinic's subscription; a batch drafts one invoice per clinic per cycle, the operator issues drafts (gapless numbers, a fresh second factor), records payments and credit notes, and a clock moves a REAL clinic to PAST_DUE after 1 day late and SUSPENDED (NONPAYMENT) after 14, back to ACTIVE when nothing is late. Amounts are integer cents of KES. See [ADR 0014](adr/0014-tenancy-s4-billing.md).
+
 To register them: the module's public package embeds that folder and exposes it as `Migrations() fs.FS`, and `internal/wiring/migrations.go` adds one line for it, in dependency order (tenancy, audit, identity, then the rest). `task migrate` (`cmd/migrate`) creates each schema if needed and applies what is pending. A module's version table lives inside its schema (`<module>.goose_version`), so dropping the schema removes the module completely. See [ADR 0002](adr/0002-migrations.md).
 
 ## Running locally

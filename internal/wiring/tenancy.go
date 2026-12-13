@@ -350,6 +350,15 @@ var consoleActions = map[tenancy.Fact]audit.ActionKey{
 	tenancy.FactClinicWentLive:            audit.TenancyClinicWentLive,
 	tenancy.FactRealDataOpened:            audit.TenancyPlatformRealDataOpened,
 	tenancy.FactRealDataClosed:            audit.TenancyPlatformRealDataClosed,
+
+	tenancy.FactPlanChanged:            audit.TenancyPlanChanged,
+	tenancy.FactBillingDaySet:          audit.TenancyClinicBillingDaySet,
+	tenancy.FactSubscriptionChanged:    audit.TenancyClinicSubscriptionChanged,
+	tenancy.FactInvoiceEdited:          audit.TenancyInvoiceEdited,
+	tenancy.FactInvoiceVoided:          audit.TenancyInvoiceVoided,
+	tenancy.FactInvoiceIssued:          audit.TenancyInvoiceIssued,
+	tenancy.FactInvoicePaymentRecorded: audit.TenancyInvoicePaymentRecorded,
+	tenancy.FactInvoiceCreditNoted:     audit.TenancyInvoiceCreditNoted,
 }
 
 type consoleFacts struct{ a audit.Audit }

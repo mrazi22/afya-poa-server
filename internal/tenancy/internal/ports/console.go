@@ -39,6 +39,15 @@ const (
 	FactClinicWentLive            Fact = "clinic.went_live"
 	FactRealDataOpened            Fact = "platform.real_data_opened"
 	FactRealDataClosed            Fact = "platform.real_data_closed"
+
+	FactPlanChanged            Fact = "plan.changed"
+	FactBillingDaySet          Fact = "clinic.billing_day_set"
+	FactSubscriptionChanged    Fact = "clinic.subscription_changed"
+	FactInvoiceEdited          Fact = "invoice.edited"
+	FactInvoiceVoided          Fact = "invoice.voided"
+	FactInvoiceIssued          Fact = "invoice.issued"
+	FactInvoicePaymentRecorded Fact = "invoice.payment_recorded"
+	FactInvoiceCreditNoted     Fact = "invoice.credit_noted"
 )
 
 // Subject is what a fact was done to: a kind such as "clinic" and the id.

@@ -47,6 +47,7 @@ type ConsoleService interface {
 	GoLive(ctx context.Context, clinic ids.ID, typedSlug string) error
 	Gate(ctx context.Context, setting string) (app.GateView, error)
 	SetGate(ctx context.Context, req app.GateRequest) (app.GateView, error)
+	BillingService
 }
 
 var _ ConsoleService = (*app.Console)(nil)
@@ -96,6 +97,20 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("POST /v1/platform/clinics/{id}/go-live", h.signed(h.goLive)),
 		r("GET /v1/platform/settings/{key}", h.signed(h.setting)),
 		r("PUT /v1/platform/settings/{key}", h.signed(h.setSetting)),
+		r("GET /v1/platform/plans", h.signed(h.plans)),
+		r("PUT /v1/platform/plans/{id}", h.signed(h.savePlan)),
+		r("GET /v1/platform/clinics/{id}/billing", h.signed(h.clinicBilling)),
+		r("PUT /v1/platform/clinics/{id}/billing-day", h.signed(h.setBillingDay)),
+		r("PUT /v1/platform/clinics/{id}/subscription/{item}", h.signed(h.saveItem)),
+		r("GET /v1/platform/invoices", h.signed(h.invoices)),
+		r("GET /v1/platform/invoices/next-number", h.signed(h.nextNumber)),
+		r("POST /v1/platform/invoices/generate", h.signed(h.generate)),
+		r("POST /v1/platform/invoices/issue", h.signed(h.issue)),
+		r("GET /v1/platform/invoices/{id}", h.signed(h.invoice)),
+		r("PUT /v1/platform/invoices/{id}/lines", h.signed(h.editDraft)),
+		r("POST /v1/platform/invoices/{id}/void", h.signed(h.voidDraft)),
+		r("POST /v1/platform/invoices/{id}/payments", h.signed(h.payment)),
+		r("POST /v1/platform/invoices/{id}/credit-note", h.signed(h.creditNote)),
 		r("GET /v1/platform/health", h.signed(h.health)),
 	}, nil
 }
@@ -224,6 +239,16 @@ func (h *console) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusUnprocessableEntity, "confirmation")
 	case errors.Is(err, ports.ErrGateStale):
 		httpx.Error(w, r, http.StatusConflict, "stale")
+	case errors.Is(err, app.ErrDuplicateReference):
+		httpx.Error(w, r, http.StatusConflict, "duplicate_reference")
+	case errors.Is(err, app.ErrNumberStale):
+		httpx.Error(w, r, http.StatusConflict, "stale")
+	case errors.Is(err, app.ErrOverBalance):
+		httpx.Error(w, r, http.StatusUnprocessableEntity, "over_balance")
+	case errors.Is(err, app.ErrCreditTooLarge):
+		httpx.Error(w, r, http.StatusUnprocessableEntity, "credit_too_large")
+	case errors.Is(err, domain.ErrNothingToBill):
+		httpx.Error(w, r, http.StatusUnprocessableEntity, "nothing_to_bill")
 	case errors.Is(err, ports.ErrIdempotencyMismatch):
 		httpx.Error(w, r, http.StatusConflict, "id_in_use")
 	case errors.Is(err, domain.ErrInvalid):
