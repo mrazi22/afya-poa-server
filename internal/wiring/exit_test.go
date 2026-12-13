@@ -423,7 +423,7 @@ func TestTheClockArchivesAClinicSuspendedForNinetyDaysOnTheRealDatabase(t *testi
 	}
 }
 
-func TestTheClinicSideOfTheDatabaseCannotReadOrChangeTheExitsTables(t *testing.T) {
+func TestTheClinicSideOfTheDatabaseHasOnlyTheOwnersPartOfTheExitsTables(t *testing.T) {
 	x := newExitEnv(t)
 	id := x.clinic("REAL")
 	(&tenancyEnv{t: t, owner: x.owner}).setStatus(id, "SUSPENDED")
@@ -432,29 +432,34 @@ func TestTheClinicSideOfTheDatabaseCannotReadOrChangeTheExitsTables(t *testing.T
 	}
 	app := asRole(t, "app_role")
 	ctx := context.Background()
-	// The clinic's own role may not write them at all, and may read only the columns it was granted (not where the objects are, who did it, or why a part failed).
+	// The clinic's own role never deletes from them, never makes an erasure for a clinic it has no context for, and
+	// changes only the columns the owner's steps use (not where the objects are, who asked, the erasure's own steps).
 	for _, q := range []string{
 		`INSERT INTO tenancy.erasure (clinic_id, status, created_at) VALUES (gen_random_uuid(), 'AWAITING_CONFIRMATION', now())`,
-		`UPDATE tenancy.export_bundle SET status = 'EXPIRED'`,
 		`DELETE FROM tenancy.export_part`,
-		`SELECT prefix FROM tenancy.export_bundle`,
-		`SELECT requested_by FROM tenancy.export_bundle`,
-		`SELECT confirmed_by FROM tenancy.export_bundle`,
-		`SELECT last_error FROM tenancy.export_bundle`,
-		`SELECT files FROM tenancy.export_part`,
-		`SELECT last_error FROM tenancy.export_part`,
-		`SELECT started_by FROM tenancy.erasure`,
-		`SELECT steps_done FROM tenancy.erasure`,
+		`DELETE FROM tenancy.export_bundle`,
+		`DELETE FROM tenancy.erasure`,
+		`UPDATE tenancy.export_bundle SET prefix = 'elsewhere/'`,
+		`UPDATE tenancy.export_bundle SET requested_by = 'owner:x'`,
+		`UPDATE tenancy.export_part SET module = 'other'`,
+		`UPDATE tenancy.erasure SET started_by = 'owner:x'`,
+		`UPDATE tenancy.erasure SET steps_done = '{intake}'`,
+		`UPDATE tenancy.erasure SET finished_at = now()`,
 	} {
 		if _, err := app.Exec(ctx, q); err == nil {
 			t.Errorf("the clinic's role ran: %s", q)
 		}
 	}
-	// Without a clinic it sees none of them, and with another clinic's id it still sees none of this clinic's.
+	// Without a clinic it sees none of them and changes none, and the migration's own guards are what the owner's
+	// steps pass through (tested where they are written: Tenancy's database tests).
 	for _, table := range []string{"export_bundle", "export_part", "erasure"} {
 		var n int
-		if err := app.QueryRow(ctx, `SELECT count(*) FROM tenancy.`+table).Scan(&n); err == nil && n != 0 {
-			t.Errorf("the clinic's role counts %d rows of %s with no clinic set", n, table)
+		if err := app.QueryRow(ctx, `SELECT count(*) FROM tenancy.`+table).Scan(&n); err != nil || n != 0 {
+			t.Errorf("the clinic's role counts %d rows of %s with no clinic set, %v", n, table, err)
 		}
+	}
+	tag, err := app.Exec(ctx, `UPDATE tenancy.export_bundle SET last_error = 'x'`)
+	if err != nil || tag.RowsAffected() != 0 {
+		t.Errorf("an update with no clinic set touched %d rows, %v", tag.RowsAffected(), err)
 	}
 }

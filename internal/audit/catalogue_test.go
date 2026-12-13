@@ -134,6 +134,31 @@ func TestStaffManagementActionsAreInTheCatalogue(t *testing.T) {
 	}
 }
 
+// TestTheOwnersExitActionsAreInTheCatalogue pins the three entries the clinic owner's way out writes in the clinic's
+// own chain: ADMIN, kept as long as the clinic's records, each about the clinic and with no free-text reason.
+func TestTheOwnersExitActionsAreInTheCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		key  ActionKey
+		name string
+	}{
+		{TenancyClosureRequested, "tenancy.closure.requested"},
+		{TenancyExportCreated, "tenancy.export.created"},
+		{TenancyExportConfirmed, "tenancy.export.confirmed"},
+	} {
+		def, ok := catalogue.Lookup(tc.key)
+		if !ok {
+			t.Errorf("%s is not in the catalogue", tc.name)
+			continue
+		}
+		if tc.key.String() != tc.name || def.Category != domain.Admin || def.Retention != domain.RetainClinical || def.Category.FailOpen() {
+			t.Errorf("%s: got %s, category %s, retention %s", tc.name, tc.key, def.Category, def.Retention)
+		}
+		if strings.Join(def.Subjects, ",") != "clinic" || !def.SubjectRequired || def.Reason == domain.ReasonRequired || len(def.Sections) != 0 {
+			t.Errorf("%s: subjects %v required %v reason %v", tc.name, def.Subjects, def.SubjectRequired, def.Reason)
+		}
+	}
+}
+
 // TestActionsLiveInTheirModulesFile is the build check on the catalogue: every action is declared
 // by a define call in actions_<module>.go, with that module's name, so a reviewer who owns a module
 // sees every change to its actions in one file. Nothing else in the package may call define.

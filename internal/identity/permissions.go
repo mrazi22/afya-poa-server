@@ -186,6 +186,21 @@ var (
 		},
 	})
 
+	// ClinicExitView: see where the clinic's way out stands: whether it is closing, its export bundles and the
+	// erasure's state. The owner only: a clinic that is closing is the owner's decision (design 4.4).
+	ClinicExitView = define("clinic.exit.view", authz.Rule{
+		Doc:   "See the clinic's closure, export bundles and erasure state.",
+		Staff: []authz.StaffGrant{{Role: domain.Owner, If: authz.Always}},
+	})
+
+	// ClinicExitManage: close the clinic, build and confirm the export, download it. The owner only. Sensitive: the
+	// confirmation starts the 14 days after which the clinic's records are erased for good.
+	ClinicExitManage = define("clinic.exit.manage", authz.Rule{
+		Doc:      "Request closure, build, confirm and download the export bundle.",
+		Staff:    []authz.StaffGrant{{Role: domain.Owner, If: authz.Always}},
+		FreshMFA: true,
+	})
+
 	// PlatformAdminister: the platform operator creates clinics, sets plans, publishes templates and
 	// verifies doctors. Sensitive. It belongs to no clinic, so its resource has none.
 	PlatformAdminister = define("platform.administer", authz.Rule{

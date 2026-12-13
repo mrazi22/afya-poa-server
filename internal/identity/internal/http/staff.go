@@ -66,8 +66,7 @@ type handler struct {
 	clock  clock.Clock
 }
 
-// Routes returns the staff routes.
-func Routes(svc Service, cfg Config) ([]httpx.Route, error) {
+func newHandler(svc Service, cfg Config) (*handler, error) {
 	u, err := url.Parse(cfg.WebBase)
 	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("identity: the web address must have a host and no path")
@@ -78,6 +77,15 @@ func Routes(svc Service, cfg Config) ([]httpx.Route, error) {
 	}
 	if h.clock == nil {
 		h.clock = clock.System{}
+	}
+	return h, nil
+}
+
+// Routes returns the staff routes.
+func Routes(svc Service, cfg Config) ([]httpx.Route, error) {
+	h, err := newHandler(svc, cfg)
+	if err != nil {
+		return nil, err
 	}
 	r := func(pattern string, fn http.HandlerFunc) httpx.Route {
 		return httpx.Route{Pattern: pattern, Handler: fn}
@@ -92,6 +100,28 @@ func Routes(svc Service, cfg Config) ([]httpx.Route, error) {
 		r("POST /v1/admin/staff/invitations", h.signed(h.invite)),
 		r("PUT /v1/admin/staff/{user}/roles", h.signed(h.setRoles)),
 		r("POST /v1/admin/staff/{user}/revoke-sessions", h.signed(h.revoke)),
+	}, nil
+}
+
+// Guard is the staff sign-in for another module's routes: it returns a wrapper that lets a request through only
+// when it comes from a signed-in staff member working in a clinic. It does what the team's routes do: it checks
+// the Origin of anything that changes something, finds the session from the cookie, answers 401 "sign_in" when
+// there is none and 409 "choose_clinic" when the person has not chosen a clinic to work in, and hands the request
+// on with the actor, the principal and the clinic in its context (so row-level security follows them). What the
+// person may do is the module's to ask of Authz; the guard only says who they are.
+func Guard(svc Service, cfg Config) (func(http.Handler) http.Handler, error) {
+	h, err := newHandler(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return func(next http.Handler) http.Handler {
+		return h.signed(func(w http.ResponseWriter, r *http.Request, v app.StaffView) {
+			if v.Active.IsZero() {
+				httpx.Error(w, r, http.StatusConflict, "choose_clinic")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}, nil
 }
 

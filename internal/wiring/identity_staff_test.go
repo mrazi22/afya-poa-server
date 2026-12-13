@@ -157,7 +157,10 @@ type staffEnv struct {
 	hasherKey []byte
 }
 
-func newStaffEnv(t *testing.T) *staffEnv {
+func newStaffEnv(t *testing.T) *staffEnv { return newStaffEnvWith(t, tenancy.ExitDeps{}) }
+
+// newStaffEnvWith is the same API process with the clinic owner's way out wired to these modules and this store.
+func newStaffEnvWith(t *testing.T, exit tenancy.ExitDeps) *staffEnv {
 	t.Helper()
 	owner, _ := migratedPool(t)
 	app := asRole(t, "app_role")
@@ -175,9 +178,10 @@ func newStaffEnv(t *testing.T) *staffEnv {
 		dir: &keycloakAdmin{orgs: map[string]bool{}, enabled: map[string]bool{}}, vault: &memVault{}, hasherKey: hasherKey,
 	}
 	late := &lateProvisioner{}
+	link := wiring.NewOwnerLink(trail.Audit())
 	e.tenancy, err = wiring.Tenancy(wiring.TenancyDeps{
 		Vault:   e.vault,
-		API:     &tenancy.APIDeps{Pool: app, BaseURL: staffWeb},
+		API:     &tenancy.APIDeps{Pool: app, BaseURL: staffWeb, Owner: link.Deps(exit)},
 		Console: &tenancy.ConsoleDeps{Pool: asRole(t, "console_role"), Identity: late},
 	})
 	if err != nil {
@@ -198,6 +202,7 @@ func newStaffEnv(t *testing.T) *staffEnv {
 		t.Fatal(err)
 	}
 	late.p = e.ident.Provisioner()
+	link.Bind(e.ident)
 	e.web = wiring.APIHandler(nil, e.tenancy, e.ident)
 	t.Cleanup(e.cleanUp)
 	return e

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/postgres"
@@ -45,6 +46,7 @@ type Module struct {
 	patients PatientSignIn
 	staff    *app.Staff
 	routes   []httpx.Route
+	guard    func(http.Handler) http.Handler
 }
 
 // New returns the module.
@@ -61,11 +63,11 @@ func New(d Deps) (*Module, error) {
 		m.patients = p
 	}
 	if d.Staff != nil {
-		svc, routes, err := newStaff(*d.Staff, m.authz, d.Clock, d.Log)
+		svc, routes, guard, err := newStaff(*d.Staff, m.authz, d.Clock, d.Log)
 		if err != nil {
 			return nil, err
 		}
-		m.staff, m.routes = svc, routes
+		m.staff, m.routes, m.guard = svc, routes, guard
 	}
 	return m, nil
 }
@@ -104,6 +106,20 @@ func (m *Module) Authz() Authz { return m.authz }
 
 // Routes returns the HTTP endpoints of staff sign-in and the team: none when Deps.Staff was not set.
 func (m *Module) Routes() []httpx.Route { return m.routes }
+
+// Guard wraps another module's routes so they run only for a signed-in staff member working in a clinic: it
+// answers 401 "sign_in" when there is no session, 409 "choose_clinic" when no clinic is chosen, 403 "bad_origin"
+// for a change from another origin, and otherwise passes the request on with the actor in its context. A module
+// built without Deps.Staff has no sign-in, so its guard refuses every request with 503 "sign_in_off": a route
+// that needs a person never runs without one.
+func (m *Module) Guard(next http.Handler) http.Handler {
+	if m.guard == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpx.Error(w, r, http.StatusServiceUnavailable, "sign_in_off")
+		})
+	}
+	return m.guard(next)
+}
 
 // Provisioner is what Tenancy calls when it creates a clinic. A module built without Deps.Staff
 // returns one that refuses.

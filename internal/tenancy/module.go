@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -43,6 +44,22 @@ type APIDeps struct {
 	BaseURL string
 	// KeyTTL is how long a clinic key read from the secrets store is kept in memory. Zero means ten minutes.
 	KeyTTL time.Duration
+	// Owner turns on the clinic owner's routes for the way out (Tenancy S7b). Without it the API serves none.
+	Owner *OwnerDeps
+}
+
+// OwnerDeps is what the owner's routes need. Every field but the exit's lists is required: a route that closes a
+// clinic must know who is asking, ask whether they may, and write its entry in the clinic's audit chain.
+type OwnerDeps struct {
+	// Guard puts the routes behind staff sign-in and the clinic the person is working in (Identity's Module.Guard).
+	Guard func(http.Handler) http.Handler
+	// Authz asks whether the signed-in person is the clinic's owner (with a fresh second factor to change anything).
+	Authz OwnerAuthz
+	// Facts writes the owner's entries in the clinic's own audit chain.
+	Facts OwnerFacts
+	// Exit names the modules that export and erase and the object store, as for the console. The owner's side and
+	// the console's must name the same modules, or a bundle built by one would miss what the other erases.
+	Exit ExitDeps
 }
 
 // ConsoleDeps is the console's side. Its pool connects as the console's role (a member of console_role).
@@ -143,6 +160,13 @@ func New(d Deps) (*Module, error) {
 		}
 		m.reg, m.tenancy = reg, readSide{reg}
 		m.routes = tenancyhttp.Routes(reg, d.Log)
+		if d.API.Owner != nil {
+			routes, err := buildOwner(d)
+			if err != nil {
+				return nil, err
+			}
+			m.routes = append(m.routes, routes...)
+		}
 	}
 
 	if d.Console != nil {
@@ -171,6 +195,31 @@ func New(d Deps) (*Module, error) {
 		}
 	}
 	return m, nil
+}
+
+// buildOwner builds the clinic owner's routes: the exit on the API's own pool, scoped to the clinic of each
+// request, behind Identity's guard.
+func buildOwner(d Deps) ([]httpx.Route, error) {
+	o := d.API.Owner
+	if o.Guard == nil || o.Authz == nil || o.Facts == nil {
+		return nil, errors.New("tenancy: OwnerDeps needs a Guard, an Authz and Facts")
+	}
+	writer, err := outbox.NewWriter("tenancy", d.Clock)
+	if err != nil {
+		return nil, err
+	}
+	exit, err := app.NewExit(&app.Exit{
+		Clinics: &postgres.OwnerClinics{Pool: d.API.Pool}, Store: &postgres.Exit{Pool: d.API.Pool, Outbox: writer, Scoped: true},
+		Vault: d.Vault, Blobs: o.Exit.Blobs, Participants: o.Exit.Participants, Required: o.Exit.Required, Clock: d.Clock, Log: d.Log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	owner, err := app.NewOwner(&app.Owner{Exit: exit, Authz: o.Authz, Facts: o.Facts})
+	if err != nil {
+		return nil, err
+	}
+	return tenancyhttp.OwnerRoutes(owner, o.Guard, d.Log), nil
 }
 
 func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {

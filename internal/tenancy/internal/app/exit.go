@@ -41,7 +41,7 @@ var (
 // and the reset of a demo clinic. The owner's actions (closure, export, confirming) are methods that take who
 // acted; the operator's read the operator from the context.
 type Exit struct {
-	Clinics ports.Console
+	Clinics ports.ClinicFinder
 	Store   ports.ExitStore
 	Vault   ports.Vault
 	// Blobs is the object store for bundles. Nil means none is configured: no bundle can be made.
