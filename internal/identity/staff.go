@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/keycloak"
 	"github.com/mrazi22/afya-poa-server/internal/identity/internal/adapters/postgres"
@@ -91,10 +92,10 @@ type ClinicProvisioner interface {
 	ProvisionClinic(ctx context.Context, r ProvisionRequest) error
 }
 
-func newStaff(d StaffDeps, a *authz.Authz, clk clock.Clock, log *slog.Logger) (*app.Staff, []httpx.Route, error) {
+func newStaff(d StaffDeps, a *authz.Authz, clk clock.Clock, log *slog.Logger) (*app.Staff, []httpx.Route, func(http.Handler) http.Handler, error) {
 	if d.Pool == nil || d.Hasher == nil || d.OIDC == nil || d.Directory == nil || d.Mailer == nil || d.Clinics == nil ||
 		d.Sealer == nil || d.People == nil || d.Facts == nil {
-		return nil, nil, errors.New("identity: StaffDeps needs a Pool, Hasher, OIDC, Directory, Mailer, Clinics, Sealer, People and Facts")
+		return nil, nil, nil, errors.New("identity: StaffDeps needs a Pool, Hasher, OIDC, Directory, Mailer, Clinics, Sealer, People and Facts")
 	}
 	if clk == nil {
 		clk = clock.System{}
@@ -105,13 +106,18 @@ func newStaff(d StaffDeps, a *authz.Authz, clk clock.Clock, log *slog.Logger) (*
 		Authz: a, Manage: StaffManage, Log: log, WebBase: d.WebBase,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	routes, err := identityhttp.Routes(svc, identityhttp.Config{WebBase: d.WebBase, Log: log, Clock: clk})
+	cfg := identityhttp.Config{WebBase: d.WebBase, Log: log, Clock: clk}
+	routes, err := identityhttp.Routes(svc, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return svc, routes, nil
+	guard, err := identityhttp.Guard(svc, cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return svc, routes, guard, nil
 }
 
 // KeycloakAdminConfig is how to administer one realm of Keycloak: a service-account client with the

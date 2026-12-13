@@ -30,11 +30,11 @@ Mutation checks: 101 deliberate breaks of the rules, the use cases, the console 
 
 ## Not done, and not verified
 
-- **The owner's HTTP routes** (`/v1/admin/clinic/closure-request`, `/exports`, `/exports/{id}/confirm`, the download) need Identity's session, new permissions and the clinic-chain audit entries (`tenancy.closure.requested`, `export.created`, `export.confirmed`) and an API-role write path; they are a follow-up (S7b). Until then nobody can confirm an export in production, so nothing can be erased there, which is the safe side. The owner use cases are tested at the use-case level and through the module's `Exit()`.
+- **The owner's HTTP routes** were not part of S7; they are S7b ([ADR 0018](0018-tenancy-s7b-owner-routes.md)). Until S7b nobody could confirm an export in production.
 - **No module takes part yet** (Intake, Consultation, Records, Messaging, Payments): the registered list is empty and the required list is empty by default. Each module's S-step must register its exporter and eraser, be added to `Required`, and test that its erase is idempotent and empties exactly the clinic's data.
 - **The object store is a directory** on the server. A part is sealed in memory (64 MiB at most); larger exports need streaming, and the S3-compatible store replaces the directory.
 - **The Infisical delete** was run against the local Infisical (the real check above): it deletes the secret, and the real server answers 404 "Secret not found" for a delete of one that is gone, which is not the sentence its read gives; the adapter accepts exactly that sentence for a delete and still treats any other 404 as an error. The fake now says the real words. Against a production Infisical this is unverified.
-- **Sign-in of a sealed clinic's owner** (the owner downloads from an ARCHIVED clinic) needs Identity to hear `clinic.archived` and keep the owner's session, which is not built.
+- **Sign-in of a sealed clinic's owner** was already in place when S7 was written (Tenancy answers `OwnerOnly` for a SEALED clinic and Identity enforces it on every request); S7b uses it and tests it (ADR 0018). This line first said it was not built, which was wrong.
 - **No pages**: the exit's screens are the web lane's.
 - **A stuck erase is not alerted on** (S8), and the operator presses Erase again to resume.
 - **The clock does not reinstate on its own for closure**, and the billing clock lifts a suspension for non-payment when nothing is overdue, which restarts the 90 days: that is S4's rule and is unchanged.

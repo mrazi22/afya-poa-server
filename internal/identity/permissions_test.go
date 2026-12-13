@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"sync"
 	"testing"
@@ -187,6 +189,10 @@ var matrix = map[string][]string{
 	"clinic.settings.edit": {"owner", "solo-doctor-owner-admin"},
 	// View counts, funnel and fees collected: admin, owner.
 	"clinic.insights.view": {"admin", "owner", "solo-doctor-owner-admin"},
+	// See the clinic's closure, export bundles and erasure state: the owner.
+	"clinic.exit.view": {"owner", "solo-doctor-owner-admin"},
+	// Request closure, build, confirm and download the export: the owner, with a fresh second factor.
+	"clinic.exit.manage": {"owner", "solo-doctor-owner-admin"},
 	// Create clinics, set plans, publish templates, verify doctors: the platform operator ("You").
 	"platform.administer": {"platform-operator"},
 }
@@ -196,7 +202,7 @@ var matrix = map[string][]string{
 // and role changes; and the console's own sensitive actions.
 var sensitive = map[string]bool{
 	"payment.decide": true, "consult.reassign": true, "records.export.manage": true,
-	"staff.manage": true, "platform.administer": true,
+	"staff.manage": true, "platform.administer": true, "clinic.exit.manage": true,
 }
 
 func holds(permName, profileName string) bool {
@@ -746,5 +752,21 @@ func TestWithActorCopiesWhatItIsGiven(t *testing.T) {
 func TestNewRequiresARefusalRecorder(t *testing.T) {
 	if _, err := identity.New(identity.Deps{}); err == nil {
 		t.Error("a module that cannot record refusals must not start")
+	}
+}
+
+func TestAModuleWithNoStaffSignInGuardsOtherRoutesByRefusingThem(t *testing.T) {
+	m, err := identity.New(identity.Deps{Clock: clock.NewFake(time.Now()), Refusals: &refusalLog{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reached := false
+	h := m.Guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	for _, method := range []string{"GET", "POST"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, "https://api.afyapoa.example/v1/admin/x", nil))
+		if rec.Code != http.StatusServiceUnavailable || reached {
+			t.Errorf("%s: %d, reached %v: a route that needs a person must not run when there is no sign-in", method, rec.Code, reached)
+		}
 	}
 }

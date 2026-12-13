@@ -217,3 +217,28 @@ var (
 		Subjects: []string{"clinic"}, SubjectRequired: true,
 	})
 )
+
+// The clinic owner's own actions on the way out. They are written in the clinic's own chain (the clinic's admin may
+// read them), in the transaction of the change, by the API on the owner's behalf.
+var (
+	// TenancyClosureRequested: the clinic's owner asked to close the clinic, which became SUSPENDED for CLOSURE. The
+	// subject is the clinic.
+	TenancyClosureRequested = define("tenancy", "closure.requested", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyExportCreated: the owner started the clinic's export bundle (asking again to carry on a bundle that is
+	// being built is not recorded again). The subject is the clinic.
+	TenancyExportCreated = define("tenancy", "export.created", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyExportConfirmed: the owner typed the clinic's name and confirmed that the export is complete; the
+	// 14 days of cooling-off began. The subject is the clinic.
+	TenancyExportConfirmed = define("tenancy", "export.confirmed", domain.Def{
+		Category: domain.Admin, Retention: domain.RetainClinical,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+)

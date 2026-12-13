@@ -420,6 +420,33 @@ type ExitOwner interface {
 	WriteBundle(ctx context.Context, clinic ClinicID, bundle ids.ID, w io.Writer) error
 }
 
+// What the owner's routes ask of Identity and of the audit trail, and what Identity's answers become here. Wiring
+// builds an OwnerAuthz from Identity's Can and OwnerFacts from the audit module.
+type (
+	OwnerAuthz  = ports.OwnerAuthz
+	OwnerFacts  = ports.OwnerFacts
+	OwnerCaller = ports.OwnerCaller
+	OwnerAction = ports.OwnerAction
+	OwnerFact   = ports.OwnerFact
+)
+
+// The owner's two kinds of action, and their entries in the clinic's audit chain.
+const (
+	OwnerLook   = ports.OwnerLook
+	OwnerManage = ports.OwnerManage
+
+	OwnerClosureRequested = ports.OwnerClosureRequested
+	OwnerExportCreated    = ports.OwnerExportCreated
+	OwnerExportConfirmed  = ports.OwnerExportConfirmed
+)
+
+// What an OwnerAuthz answers when the request is not allowed.
+var (
+	ErrNotSignedIn = ports.ErrUnauthenticated
+	ErrNotOwner    = ports.ErrForbidden
+	ErrNeedsStepUp = ports.ErrStepUp
+)
+
 // Record is what the caller writes in the same transaction as a change, usually an audit entry.
 type Record = func(ctx context.Context, tx db.DBTX) error
 

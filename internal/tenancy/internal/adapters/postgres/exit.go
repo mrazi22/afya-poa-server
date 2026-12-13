@@ -13,14 +13,36 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/platform/db"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
 	"github.com/mrazi22/afya-poa-server/internal/platform/outbox"
+	"github.com/mrazi22/afya-poa-server/internal/platform/tenant"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/domain"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/ports"
 )
 
-// Exit is the console's side of the clinic's way out. Its pool connects as the console's role.
+// Exit is the store of the clinic's way out. The console builds it on a pool that connects as the console's
+// role, which sees every clinic. The API builds it on its own pool with Scoped set: every query then runs in a
+// transaction that belongs to the clinic in the context (row-level security), and the database refuses what the
+// owner's side may not do (migration 0009).
 type Exit struct {
 	Pool   *pgxpool.Pool
 	Outbox *outbox.Writer
+	// Scoped is true for the API's pool. A call without a clinic in its context is then refused.
+	Scoped bool
+}
+
+// begin runs f in one transaction: the clinic's own when the store is Scoped.
+func (x *Exit) begin(ctx context.Context, f func(tx pgx.Tx) error) error {
+	if x.Scoped {
+		return tenant.InTx(ctx, x.Pool, f)
+	}
+	return db.InTx(ctx, x.Pool, f)
+}
+
+// reading runs f against the console's pool as it is, or inside the clinic's own transaction when Scoped.
+func (x *Exit) reading(ctx context.Context, f func(q queryer) error) error {
+	if !x.Scoped {
+		return f(x.Pool)
+	}
+	return tenant.InTx(ctx, x.Pool, func(tx pgx.Tx) error { return f(tx) })
 }
 
 var _ ports.ExitStore = (*Exit)(nil)
@@ -65,7 +87,7 @@ func lockClinic(ctx context.Context, tx pgx.Tx, clinic ids.ID) (clinicRow, error
 }
 
 func (x *Exit) run(ctx context.Context, what string, f func(tx pgx.Tx) error) error {
-	err := db.InTx(ctx, x.Pool, f)
+	err := x.begin(ctx, f)
 	switch {
 	case err == nil:
 		return nil
@@ -286,42 +308,55 @@ func (x *Exit) BeginBundle(ctx context.Context, id, clinic ids.ID, actor string,
 
 // Bundle implements ports.ExitStore.
 func (x *Exit) Bundle(ctx context.Context, id ids.ID) (domain.ExportBundle, bool, error) {
-	b, err := scanBundle(x.Pool.QueryRow(ctx, `SELECT `+bundleColumns+` FROM tenancy.export_bundle WHERE bundle_id = $1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.ExportBundle{}, false, nil
+	var b domain.ExportBundle
+	found := true
+	err := x.reading(ctx, func(q queryer) error {
+		var err error
+		b, err = scanBundle(q.QueryRow(ctx, `SELECT `+bundleColumns+` FROM tenancy.export_bundle WHERE bundle_id = $1`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			found = false
+			return nil
+		}
+		if err != nil {
+			return wrap("read the bundle", err)
+		}
+		b.Progress, err = progressOf(ctx, q, id)
+		return wrap("read the bundle's progress", err)
+	})
+	if err != nil || !found {
+		return domain.ExportBundle{}, false, err
 	}
-	if err != nil {
-		return b, false, wrap("read the bundle", err)
-	}
-	b.Progress, err = progressOf(ctx, x.Pool, id)
-	return b, true, wrap("read the bundle's progress", err)
+	return b, true, nil
 }
 
 // Bundles implements ports.ExitStore.
 func (x *Exit) Bundles(ctx context.Context, clinic ids.ID) ([]domain.ExportBundle, error) {
-	rows, err := x.Pool.Query(ctx, `SELECT `+bundleColumns+` FROM tenancy.export_bundle WHERE clinic_id = $1 ORDER BY requested_at DESC, bundle_id`, clinic)
-	if err != nil {
-		return nil, wrap("list the bundles", err)
-	}
 	var out []domain.ExportBundle
-	for rows.Next() {
-		b, err := scanBundle(rows)
+	err := x.reading(ctx, func(q queryer) error {
+		rows, err := q.Query(ctx, `SELECT `+bundleColumns+` FROM tenancy.export_bundle WHERE clinic_id = $1 ORDER BY requested_at DESC, bundle_id`, clinic)
 		if err != nil {
-			rows.Close()
-			return nil, wrap("list the bundles", err)
+			return wrap("list the bundles", err)
 		}
-		out = append(out, b)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, wrap("list the bundles", err)
-	}
-	for i := range out {
-		if out[i].Progress, err = progressOf(ctx, x.Pool, out[i].ID); err != nil {
-			return nil, wrap("list the bundles", err)
+		for rows.Next() {
+			b, err := scanBundle(rows)
+			if err != nil {
+				rows.Close()
+				return wrap("list the bundles", err)
+			}
+			out = append(out, b)
 		}
-	}
-	return out, nil
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return wrap("list the bundles", err)
+		}
+		for i := range out {
+			if out[i].Progress, err = progressOf(ctx, q, out[i].ID); err != nil {
+				return wrap("list the bundles", err)
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (x *Exit) part(ctx context.Context, bundle ids.ID, module, status string, files []domain.ExportFile, what string, now time.Time) error {
@@ -499,13 +534,16 @@ func (x *Exit) Confirm(ctx context.Context, clinic, bundle ids.ID, actor string,
 		if _, err := tx.Exec(ctx, `UPDATE tenancy.export_bundle SET confirmed_by = $2, confirmed_at = $3 WHERE bundle_id = $1`, bundle, actor, now); err != nil {
 			return err
 		}
+		// The erasure waits for confirmation first and is then confirmed: two steps, as the API's role may do them (and
+		// the console's too), so the one rule the database holds is that an erasure is only ever confirmed from waiting.
+		if _, err := tx.Exec(ctx, `INSERT INTO tenancy.erasure (clinic_id, status, created_at) VALUES ($1, 'AWAITING_CONFIRMATION', $2) ON CONFLICT (clinic_id) DO NOTHING`, clinic, now); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO tenancy.erasure (clinic_id, status, created_at, bundle_id, confirmed_by, confirmed_at, cooling_until)
-			VALUES ($1, 'COOLING_OFF', $2, $3, $4, $2, $5)
-			ON CONFLICT (clinic_id) DO UPDATE
-			   SET status = 'COOLING_OFF', bundle_id = EXCLUDED.bundle_id, confirmed_by = EXCLUDED.confirmed_by,
-			       confirmed_at = EXCLUDED.confirmed_at, cooling_until = EXCLUDED.cooling_until`,
-			clinic, now, bundle, actor, now.Add(domain.CoolingOff)); err != nil {
+			UPDATE tenancy.erasure
+			   SET status = 'COOLING_OFF', bundle_id = $2, confirmed_by = $3, confirmed_at = $4, cooling_until = $5
+			 WHERE clinic_id = $1`,
+			clinic, bundle, actor, now, now.Add(domain.CoolingOff)); err != nil {
 			return err
 		}
 		if out, _, err = readErasure(ctx, tx, clinic, false); err != nil {
@@ -518,7 +556,13 @@ func (x *Exit) Confirm(ctx context.Context, clinic, bundle ids.ID, actor string,
 
 // Erasure implements ports.ExitStore.
 func (x *Exit) Erasure(ctx context.Context, clinic ids.ID) (domain.Erasure, bool, error) {
-	e, ok, err := readErasure(ctx, x.Pool, clinic, false)
+	var e domain.Erasure
+	var ok bool
+	err := x.reading(ctx, func(q queryer) error {
+		var err error
+		e, ok, err = readErasure(ctx, q, clinic, false)
+		return err
+	})
 	return e, ok, wrap("read the erasure", err)
 }
 
@@ -615,20 +659,23 @@ func (x *Exit) FinishErasure(ctx context.Context, clinic ids.ID, actor string, n
 
 // Keys implements ports.ExitStore.
 func (x *Exit) Keys(ctx context.Context, clinic ids.ID) ([]ports.KeyRecord, error) {
-	rows, err := x.Pool.Query(ctx, `SELECT version, status FROM tenancy.clinic_key WHERE clinic_id = $1 ORDER BY version DESC`, clinic)
-	if err != nil {
-		return nil, wrap("list the clinic's keys", err)
-	}
-	defer rows.Close()
 	var out []ports.KeyRecord
-	for rows.Next() {
-		var k ports.KeyRecord
-		if err := rows.Scan(&k.Version, &k.Status); err != nil {
-			return nil, wrap("list the clinic's keys", err)
+	err := x.reading(ctx, func(q queryer) error {
+		rows, err := q.Query(ctx, `SELECT version, status FROM tenancy.clinic_key WHERE clinic_id = $1 ORDER BY version DESC`, clinic)
+		if err != nil {
+			return err
 		}
-		out = append(out, k)
-	}
-	return slices.Clone(out), wrap("list the clinic's keys", rows.Err())
+		defer rows.Close()
+		for rows.Next() {
+			var k ports.KeyRecord
+			if err := rows.Scan(&k.Version, &k.Status); err != nil {
+				return err
+			}
+			out = append(out, k)
+		}
+		return rows.Err()
+	})
+	return slices.Clone(out), wrap("list the clinic's keys", err)
 }
 
 // MarkReset implements ports.ExitStore.

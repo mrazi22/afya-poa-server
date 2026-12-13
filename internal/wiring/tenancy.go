@@ -429,3 +429,94 @@ func APIHandler(log *slog.Logger, mods ...Routed) http.Handler {
 	}
 	return httpx.Handler(log, health, routes...)
 }
+
+// OwnerLink connects the clinic owner's routes in Tenancy to Identity's sign-in and permissions, and to the
+// audit trail. Identity needs Tenancy (the clinic keys, the clinic's mode) and Tenancy's owner routes need
+// Identity (who is asking, may they), so one is built first and the link is bound to the other afterwards. A
+// request that arrives before Bind is refused with 503, never let through.
+type OwnerLink struct {
+	trail audit.Audit
+	mu    sync.RWMutex
+	ident *identity.Module
+}
+
+// NewOwnerLink returns a link that writes the owner's entries with trail.
+func NewOwnerLink(trail audit.Audit) *OwnerLink { return &OwnerLink{trail: trail} }
+
+// Bind gives the link the identity module it asks. Call it once both modules are built.
+func (l *OwnerLink) Bind(m *identity.Module) {
+	l.mu.Lock()
+	l.ident = m
+	l.mu.Unlock()
+}
+
+func (l *OwnerLink) module() *identity.Module {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.ident
+}
+
+// Deps is what Tenancy's APIDeps.Owner takes, with exit naming the modules and the object store.
+func (l *OwnerLink) Deps(exit tenancy.ExitDeps) *tenancy.OwnerDeps {
+	return &tenancy.OwnerDeps{Guard: l.guard, Authz: ownerAuthz{l}, Facts: ownerFacts{l.trail}, Exit: exit}
+}
+
+// guard is Identity's guard, found when a request comes in, so the routes can be built before Identity is.
+func (l *OwnerLink) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := l.module()
+		if m == nil {
+			httpx.Error(w, r, http.StatusServiceUnavailable, "sign_in_off")
+			return
+		}
+		m.Guard(next).ServeHTTP(w, r)
+	})
+}
+
+// ownerAuthz answers the owner's routes' question with Identity's Can: the permission is held by the clinic's
+// owner only, and the one that changes something needs a second factor no older than 15 minutes.
+type ownerAuthz struct{ l *OwnerLink }
+
+func (o ownerAuthz) Authorize(ctx context.Context, a tenancy.OwnerAction) (tenancy.OwnerCaller, error) {
+	m := o.l.module()
+	if m == nil {
+		return tenancy.OwnerCaller{}, errors.New("wiring: the owner's routes are not bound to identity")
+	}
+	actor, ok := identity.ActorFrom(ctx)
+	if !ok || actor.Clinic.IsZero() {
+		return tenancy.OwnerCaller{}, tenancy.ErrNotSignedIn
+	}
+	perm := identity.ClinicExitView
+	if a == tenancy.OwnerManage {
+		perm = identity.ClinicExitManage
+	}
+	err := m.Authz().Can(ctx, perm, identity.Resource{Kind: identity.KindClinic, Clinic: actor.Clinic})
+	switch {
+	case err == nil:
+		return tenancy.OwnerCaller{Clinic: actor.Clinic, User: actor.ID}, nil
+	case errors.Is(err, identity.ErrStepUp):
+		return tenancy.OwnerCaller{}, tenancy.ErrNeedsStepUp
+	case errors.Is(err, identity.ErrForbidden):
+		return tenancy.OwnerCaller{}, tenancy.ErrNotOwner
+	case errors.Is(err, identity.ErrUnauthenticated):
+		return tenancy.OwnerCaller{}, tenancy.ErrNotSignedIn
+	}
+	return tenancy.OwnerCaller{}, err
+}
+
+var ownerActions = map[tenancy.OwnerFact]audit.ActionKey{
+	tenancy.OwnerClosureRequested: audit.TenancyClosureRequested,
+	tenancy.OwnerExportCreated:    audit.TenancyExportCreated,
+	tenancy.OwnerExportConfirmed:  audit.TenancyExportConfirmed,
+}
+
+// ownerFacts writes the owner's entries in the clinic's own chain, in the transaction of the change.
+type ownerFacts struct{ a audit.Audit }
+
+func (f ownerFacts) Record(ctx context.Context, tx db.DBTX, fact tenancy.OwnerFact, clinic ids.ID) error {
+	action, ok := ownerActions[fact]
+	if !ok {
+		return fmt.Errorf("wiring: the owner's fact %q has no audit action", fact)
+	}
+	return f.a.Record(ctx, tx, audit.Entry{Action: action, Subject: audit.Subject{Kind: "clinic", ID: clinic}})
+}
