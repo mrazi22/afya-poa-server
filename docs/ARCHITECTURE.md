@@ -123,6 +123,8 @@ Billing (Tenancy S4): the operator sets plans and a clinic's subscription; a bat
 
 Modes (Tenancy S5): every command has a class (READ, SIGN_IN, WORK, START, ADMIN, BILLING, EXPORT) and the clinic's mode decides which classes run; `tenancy.Guard(t, class, log)` refuses the rest with 423 before the handler, reading the mode on every request. The operator can suspend a REAL clinic for cause or incident (READ_ONLY) and reinstate it, with a fresh second factor and a note. See [ADR 0015](adr/0015-tenancy-s5-modes.md).
 
+Content governance (Tenancy S6): safety content reaches clinics only through a release of exactly the version someone signed off (a SHA-256 in an append-only register); a country opens for patients only on a sign-off for that country; a closed list of platform settings is versioned and on the platform's audit chain. Other modules call `Tenancy.RequireSignoff`, `OpenCountries` and `Setting`. See [ADR 0016](adr/0016-tenancy-s6-content-governance.md).
+
 To register them: the module's public package embeds that folder and exposes it as `Migrations() fs.FS`, and `internal/wiring/migrations.go` adds one line for it, in dependency order (tenancy, audit, identity, then the rest). `task migrate` (`cmd/migrate`) creates each schema if needed and applies what is pending. A module's version table lives inside its schema (`<module>.goose_version`), so dropping the schema removes the module completely. See [ADR 0002](adr/0002-migrations.md).
 
 ## Running locally

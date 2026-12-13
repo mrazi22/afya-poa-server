@@ -48,6 +48,7 @@ type ConsoleService interface {
 	Gate(ctx context.Context, setting string) (app.GateView, error)
 	SetGate(ctx context.Context, req app.GateRequest) (app.GateView, error)
 	BillingService
+	ContentService
 }
 
 var _ ConsoleService = (*app.Console)(nil)
@@ -113,6 +114,11 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("POST /v1/platform/invoices/{id}/void", h.signed(h.voidDraft)),
 		r("POST /v1/platform/invoices/{id}/payments", h.signed(h.payment)),
 		r("POST /v1/platform/invoices/{id}/credit-note", h.signed(h.creditNote)),
+		r("GET /v1/platform/gates", h.signed(h.gates)),
+		r("GET /v1/platform/signoffs", h.signed(h.signoffs)),
+		r("POST /v1/platform/signoffs", h.signed(h.recordSignoff)),
+		r("POST /v1/platform/releases/{kind}", h.signed(h.release)),
+		r("PUT /v1/platform/countries/{cc}", h.signed(h.setCountry)),
 		r("GET /v1/platform/health", h.signed(h.health)),
 	}, nil
 }
@@ -237,6 +243,12 @@ func (h *console) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusConflict, "wrong_state")
 	case errors.Is(err, app.ErrUnknownItem), errors.Is(err, app.ErrUnknownSetting):
 		httpx.Error(w, r, http.StatusNotFound, "not_found")
+	case errors.Is(err, domain.ErrNotSignedOff):
+		httpx.Error(w, r, http.StatusUnprocessableEntity, "not_signed_off")
+	case errors.Is(err, domain.ErrAlreadySignedOff):
+		httpx.Error(w, r, http.StatusConflict, "already_recorded")
+	case errors.Is(err, domain.ErrAlreadyReleased):
+		httpx.Error(w, r, http.StatusConflict, "already_released")
 	case errors.Is(err, domain.ErrConfirmation):
 		httpx.Error(w, r, http.StatusUnprocessableEntity, "confirmation")
 	case errors.Is(err, ports.ErrGateStale):
@@ -750,10 +762,12 @@ func (s signoffBody) input() domain.SignoffInput {
 }
 
 type settingBody struct {
-	Value   string      `json:"value"`
-	Confirm string      `json:"confirm"`
-	Hosting signoffBody `json:"hosting_signoff"`
-	Consent signoffBody `json:"consent_signoff"`
+	Value   string `json:"value"`
+	Confirm string `json:"confirm"`
+	// SignoffID is the sign-off a setting other than the real-data gate rests on (reviews_allowed).
+	SignoffID string      `json:"signoff_id"`
+	Hosting   signoffBody `json:"hosting_signoff"`
+	Consent   signoffBody `json:"consent_signoff"`
 }
 
 func gateJSON(v app.GateView) map[string]any {
@@ -772,6 +786,10 @@ func gateJSON(v app.GateView) map[string]any {
 }
 
 func (h *console) setting(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	if r.PathValue("key") != domain.SettingRealDataAllowed {
+		h.genericSetting(w, r)
+		return
+	}
 	v, err := h.svc.Gate(r.Context(), r.PathValue("key"))
 	if err != nil {
 		h.fail(w, r, err)
@@ -786,6 +804,10 @@ func (h *console) setting(w http.ResponseWriter, r *http.Request, _ app.Operator
 func (h *console) setSetting(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
 	var b settingBody
 	if !decode(w, r, &b) {
+		return
+	}
+	if r.PathValue("key") != domain.SettingRealDataAllowed {
+		h.setGenericSetting(w, r, b)
 		return
 	}
 	if b.Value != "true" && b.Value != "false" {

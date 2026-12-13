@@ -564,11 +564,19 @@ func TestTheGoLiveTablesAreTheConsolesAndTheAPIRoleSeesOnlyWhetherAnItemIsDone(t
 	if _, err := (goLiveSide{live: g, op: op.ID}).setGate(t, true, noEntry); err != nil {
 		t.Fatal(err)
 	}
-	// The platform's settings and their history are the console's alone.
-	for _, table := range []string{"tenancy.platform_setting", "tenancy.platform_setting_history"} {
-		_, err := as(a.ID, `SELECT count(*) FROM `+table)
-		refused(t, "the API role reading "+table, err)
+	// The platform's setting history is the console's alone; the settings themselves show the API role a key and a
+	// value (what Tenancy.Setting answers) and nothing of who changed it or when.
+	_, err := as(a.ID, `SELECT count(*) FROM tenancy.platform_setting_history`)
+	refused(t, "the API role reading tenancy.platform_setting_history", err)
+	for _, col := range []string{"version", "changed_by", "changed_at"} {
+		_, err := as(a.ID, `SELECT count(`+col+`) FROM tenancy.platform_setting`)
+		refused(t, "the API role reading "+col+" of tenancy.platform_setting", err)
 	}
+	if _, err := as(a.ID, `SELECT count(*) FROM (SELECT key, value FROM tenancy.platform_setting) s`); err != nil {
+		t.Errorf("the API role cannot read a setting's key and value: %v", err)
+	}
+	_, err = as(a.ID, `WITH x AS (UPDATE tenancy.platform_setting SET value = 'true' RETURNING 1) SELECT count(*) FROM x`)
+	refused(t, "the API role changing a setting", err)
 
 	// Nobody rewrites the histories, not even the console that writes them or the owner of the table.
 	for _, table := range []string{"tenancy.manual_check_history", "tenancy.platform_setting_history"} {

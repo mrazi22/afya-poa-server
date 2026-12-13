@@ -146,14 +146,15 @@ func TestAddRefusesBadEvents(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	cases := map[string]outbox.Event{
-		"no clinic":        {Type: "payment.confirmed"},
-		"no type":          {ClinicID: e.clinic},
-		"one word":         {ClinicID: e.clinic, Type: "confirmed"},
-		"capital letters":  {ClinicID: e.clinic, Type: "Payment.Confirmed"},
-		"spaces":           {ClinicID: e.clinic, Type: "payment confirmed"},
-		"wildcard":         {ClinicID: e.clinic, Type: "payment.*"},
-		"payload too big":  {ClinicID: e.clinic, Type: "report.finalised", Payload: map[string]string{"text": string(make([]byte, outbox.MaxPayloadBytes))}},
-		"payload not JSON": {ClinicID: e.clinic, Type: "report.finalised", Payload: make(chan int)},
+		"no clinic":             {Type: "payment.confirmed"},
+		"platform and a clinic": {ClinicID: e.clinic, Platform: true, Type: "content.released"},
+		"no type":               {ClinicID: e.clinic},
+		"one word":              {ClinicID: e.clinic, Type: "confirmed"},
+		"capital letters":       {ClinicID: e.clinic, Type: "Payment.Confirmed"},
+		"spaces":                {ClinicID: e.clinic, Type: "payment confirmed"},
+		"wildcard":              {ClinicID: e.clinic, Type: "payment.*"},
+		"payload too big":       {ClinicID: e.clinic, Type: "report.finalised", Payload: map[string]string{"text": string(make([]byte, outbox.MaxPayloadBytes))}},
+		"payload not JSON":      {ClinicID: e.clinic, Type: "report.finalised", Payload: make(chan int)},
 	}
 	for name, ev := range cases {
 		if _, err := e.writer.Add(ctx, e.pool, ev); err == nil {
@@ -350,5 +351,16 @@ func TestSchemaNamesAreChecked(t *testing.T) {
 	r := &outbox.Relay{Schemas: []string{"Bad Name"}, Clock: clock.System{}}
 	if _, err := r.RunOnce(context.Background()); err == nil {
 		t.Error("a relay with a bad schema name should fail")
+	}
+}
+
+func TestAPlatformEventHasNoClinicAndIsStoredWithTheNilId(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if _, err := e.writer.Add(ctx, e.pool, outbox.Event{Platform: true, Type: "content.released", Payload: map[string]string{"kind": "BASE_FORM"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.count(t, `clinic_id = '00000000-0000-0000-0000-000000000000' AND type = 'content.released'`); got != 1 {
+		t.Errorf("%d platform events, want 1", got)
 	}
 }

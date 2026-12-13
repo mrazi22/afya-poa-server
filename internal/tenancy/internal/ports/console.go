@@ -50,6 +50,12 @@ const (
 	FactInvoiceIssued          Fact = "invoice.issued"
 	FactInvoicePaymentRecorded Fact = "invoice.payment_recorded"
 	FactInvoiceCreditNoted     Fact = "invoice.credit_noted"
+
+	FactSignoffRecorded Fact = "signoff.recorded"
+	FactContentReleased Fact = "content.released"
+	FactCountryEnabled  Fact = "country.enabled"
+	FactCountryDisabled Fact = "country.disabled"
+	FactSettingChanged  Fact = "setting.changed"
 )
 
 // Subject is what a fact was done to: a kind such as "clinic" and the id.

@@ -28,8 +28,11 @@ type rig struct {
 	reg   *app.Registry
 	live  *app.GoLive
 	bill  *app.Billing
-	ready *fake.Readiness // Identity's readiness, as the console process lists it
-	op    principal.Principal
+	// content is the register, the countries and the settings; ct is the service over it.
+	content *fake.Content
+	ct      *app.Content
+	ready   *fake.Readiness // Identity's readiness, as the console process lists it
+	op      principal.Principal
 }
 
 func newRig(t *testing.T) *rig {
@@ -51,11 +54,16 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.bill, err = app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Clock: clk})
+	r.content = fake.NewContent()
+	r.ct, err = app.NewContent(&app.Content{Store: r.content, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.reg, err = app.NewRegistry(&app.Registry{Reader: r.store, Vault: r.vault, Clock: clk, BaseURL: "https://afyapoa.example"})
+	r.bill, err = app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Settings: r.content, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.reg, err = app.NewRegistry(&app.Registry{Reader: r.store, Platform: r.content, Vault: r.vault, Clock: clk, BaseURL: "https://afyapoa.example"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -32,10 +32,10 @@ func ParseDay(s string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// The terms of the clocks (TC8). Constants for now: the invoice_due_days setting waits for the
-// platform settings page.
+// The terms of the clocks (TC8). DueDays is the default of the invoice_due_days platform setting; the
+// suspension day is fixed by the design.
 const (
-	DueDays          = 7  // an invoice is due this many days after it is issued
+	DueDays          = 7  // an invoice is due this many days after it is issued, unless the setting says otherwise
 	SuspendAfterDays = 14 // days late when a clinic is suspended for non-payment
 )
 

@@ -132,3 +132,37 @@ var (
 		Subjects: []string{"invoice"}, SubjectRequired: true,
 	})
 )
+
+var (
+	// TenancySignoffRecorded: the operator recorded someone's approval of one exact version of some
+	// platform content, with a fresh second factor. What was approved (kind, reference, hash, signer, role,
+	// evidence) is in the sign-off register, not in the entry. The subject is the sign-off.
+	TenancySignoffRecorded = define("tenancy", "signoff.recorded", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"signoff"}, SubjectRequired: true,
+	})
+
+	// TenancyContentReleased: the operator released a version of platform content that had a sign-off for
+	// exactly that version. The subject is the release, which names the sign-off it rested on.
+	TenancyContentReleased = define("tenancy", "content.released", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"release"}, SubjectRequired: true,
+	})
+
+	// TenancyCountryEnabled: the operator opened a country to patients on the lawyer's sign-off. Which
+	// country, and the sign-off, are in the country's history. It takes no subject: a country is not an id.
+	TenancyCountryEnabled = define("tenancy", "country.enabled", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+	})
+
+	// TenancyCountryDisabled: the operator closed a country to patients. It takes no subject.
+	TenancyCountryDisabled = define("tenancy", "country.disabled", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+	})
+
+	// TenancySettingChanged: the operator changed a platform setting other than the real-data gate (which has
+	// its own entries). The key, the new value and the sign-off it rested on are in the setting's history.
+	TenancySettingChanged = define("tenancy", "setting.changed", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+	})
+)
