@@ -180,6 +180,16 @@ func (r *Registry) Mode(ctx context.Context, id ids.ID) (domain.Mode, error) {
 	return domain.ModeOf(c.Status, c.Reason)
 }
 
+// Banner returns the notice the clinic's staff see: its restricted mode, a late invoice, or the demo
+// notice. It is a code; an empty banner is none.
+func (r *Registry) Banner(ctx context.Context, id ids.ID) (domain.Banner, error) {
+	c, err := r.clinic(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return domain.BannerOf(c.Kind, c.Status, c.Reason), nil
+}
+
 // Access returns what the clinic's patients may do now: sign in, and start a new consultation.
 func (r *Registry) Access(ctx context.Context, id ids.ID) (domain.Access, error) {
 	c, err := r.clinic(ctx, id)

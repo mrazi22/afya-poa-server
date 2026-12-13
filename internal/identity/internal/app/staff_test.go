@@ -850,3 +850,47 @@ func TestSigningInAgainAtOnlyOneClinicEntersItAndIsOnItsTrail(t *testing.T) {
 		t.Error("a sign-in that entered no clinic is on a clinic's trail")
 	}
 }
+
+func TestARestrictedClinicsTeamCannotGrowButAccessCanStillBeTakenAwayAndSessionsEnded(t *testing.T) {
+	tm := newTeam(t)
+	r := tm.r
+	r.clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true, Locked: true, Banner: "READ_ONLY"})
+	sent := len(r.mail.Sent)
+
+	if _, err := r.svc.Invite(tm.ownerCtx, app.InviteStaff{Email: "late@mercy.example", Role: domain.Nurse}); !errors.Is(err, app.ErrClinicLocked) {
+		t.Errorf("inviting: %v", err)
+	}
+	if len(r.mail.Sent) != sent {
+		t.Error("an invitation was sent from a restricted clinic")
+	}
+	// Giving someone a role is refused; taking every role away is not, and ending a session never is.
+	if err := r.svc.SetRoles(tm.ownerCtx, tm.nurse, domain.RoleChange{Roles: []domain.Role{domain.Nurse, domain.Doctor}, ClinicalAccess: true}); !errors.Is(err, app.ErrClinicLocked) {
+		t.Errorf("adding a role: %v", err)
+	}
+	if err := r.svc.SetRoles(tm.ownerCtx, tm.nurse, domain.RoleChange{}); err != nil {
+		t.Errorf("taking a person's access away from a restricted clinic: %v", err)
+	}
+	if err := r.svc.RevokeSessions(tm.ownerCtx, tm.admin); err != nil {
+		t.Errorf("ending sessions in a restricted clinic: %v", err)
+	}
+
+	// Lifted, the same calls work again.
+	r.clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true})
+	if _, err := r.svc.Invite(tm.ownerCtx, app.InviteStaff{Email: "late@mercy.example", Role: domain.Nurse}); err != nil {
+		t.Errorf("inviting after the restriction is lifted: %v", err)
+	}
+}
+
+func TestTheBannerOfEachClinicReachesThePersonsOwnView(t *testing.T) {
+	r := newStaffRig(t)
+	in, _ := r.owner("owner@mercy.example")
+	r.clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true, Banner: "PAST_DUE"})
+	_, view, err := r.auth(in.Cookie, app.UserAction)
+	if err != nil || len(view.Clinics) != 1 || view.Clinics[0].Banner != "PAST_DUE" {
+		t.Fatalf("%+v, %v", view, err)
+	}
+	r.clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true})
+	if _, view, _ = r.auth(in.Cookie, app.UserAction); view.Clinics[0].Banner != "" {
+		t.Errorf("a banner that was lifted is still shown: %q", view.Clinics[0].Banner)
+	}
+}

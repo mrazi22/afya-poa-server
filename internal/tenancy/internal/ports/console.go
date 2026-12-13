@@ -37,6 +37,8 @@ const (
 
 	FactClinicManualCheckRecorded Fact = "clinic.manual_check_recorded"
 	FactClinicWentLive            Fact = "clinic.went_live"
+	FactClinicSuspended           Fact = "clinic.suspended"
+	FactClinicReinstated          Fact = "clinic.reinstated"
 	FactRealDataOpened            Fact = "platform.real_data_opened"
 	FactRealDataClosed            Fact = "platform.real_data_closed"
 

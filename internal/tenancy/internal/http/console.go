@@ -95,6 +95,8 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("GET /v1/platform/clinics/{id}/checklist", h.signed(h.checklist)),
 		r("PUT /v1/platform/clinics/{id}/manual-checks/{key}", h.signed(h.manualCheck)),
 		r("POST /v1/platform/clinics/{id}/go-live", h.signed(h.goLive)),
+		r("POST /v1/platform/clinics/{id}/suspend", h.signed(h.suspend)),
+		r("POST /v1/platform/clinics/{id}/reinstate", h.signed(h.reinstate)),
 		r("GET /v1/platform/settings/{key}", h.signed(h.setting)),
 		r("PUT /v1/platform/settings/{key}", h.signed(h.setSetting)),
 		r("GET /v1/platform/plans", h.signed(h.plans)),
@@ -406,6 +408,7 @@ func (h *console) clinic(w http.ResponseWriter, r *http.Request, _ app.OperatorV
 		From   string `json:"from,omitempty"`
 		To     string `json:"to"`
 		Reason string `json:"reason,omitempty"`
+		Note   string `json:"note,omitempty"`
 		Actor  string `json:"actor"`
 		At     string `json:"at"`
 	}
@@ -426,7 +429,7 @@ func (h *console) clinic(w http.ResponseWriter, r *http.Request, _ app.OperatorV
 		out.Steps = append(out.Steps, step{string(s.Step), string(s.Status), s.Attempts, s.LastError, s.UpdatedAt.UTC().Format(time.RFC3339)})
 	}
 	for _, c := range d.History {
-		out.History = append(out.History, change{string(c.From), string(c.To), c.Reason, c.Actor, c.At.UTC().Format(time.RFC3339)})
+		out.History = append(out.History, change{string(c.From), string(c.To), c.Reason, c.Note, c.Actor, c.At.UTC().Format(time.RFC3339)})
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }

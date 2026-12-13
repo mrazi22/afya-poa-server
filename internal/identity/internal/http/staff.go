@@ -217,6 +217,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusForbidden, "forbidden")
 	case errors.Is(err, app.ErrNotStaff):
 		httpx.Error(w, r, http.StatusConflict, "choose_clinic")
+	case errors.Is(err, app.ErrClinicLocked):
+		httpx.Error(w, r, http.StatusLocked, "clinic_locked")
 	case errors.Is(err, app.ErrClinicClosed):
 		httpx.Error(w, r, http.StatusForbidden, "clinic_closed")
 	case errors.Is(err, app.ErrNotMember):
@@ -251,6 +253,8 @@ type clinicJSON struct {
 	Slug  string   `json:"slug"`
 	Name  string   `json:"name"`
 	Roles []string `json:"roles"`
+	// Banner is the notice for the top of the clinic's pages; empty for none.
+	Banner string `json:"banner,omitempty"`
 }
 
 func roleNames(roles []domain.Role) []string {
@@ -272,7 +276,7 @@ func timeOrNil(t time.Time) any {
 func (h *handler) me(w http.ResponseWriter, r *http.Request, v app.StaffView) {
 	clinics := make([]clinicJSON, 0, len(v.Clinics))
 	for _, c := range v.Clinics {
-		clinics = append(clinics, clinicJSON{ID: c.Clinic.String(), Slug: c.Slug, Name: c.Name, Roles: roleNames(c.Roles)})
+		clinics = append(clinics, clinicJSON{ID: c.Clinic.String(), Slug: c.Slug, Name: c.Name, Roles: roleNames(c.Roles), Banner: c.Banner})
 	}
 	var active any
 	if !v.Active.IsZero() {

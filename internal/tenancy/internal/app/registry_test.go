@@ -151,6 +151,13 @@ func TestModeAccessProfileAndLink(t *testing.T) {
 		if a, err := r.reg.Access(ctx, id); err != nil || a != c.access {
 			t.Errorf("Access(%s/%s) = %+v, %v; want %+v", c.status, c.reason, a, err, c.access)
 		}
+		wantBanner := map[domain.Mode]domain.Banner{domain.WindDown: domain.BannerWindDown, domain.ReadOnly: domain.BannerReadOnly, domain.Sealed: domain.BannerSealed}[c.mode]
+		if c.status == domain.PastDue {
+			wantBanner = domain.BannerPastDue
+		}
+		if b, err := r.reg.Banner(ctx, id); err != nil || b != wantBanner {
+			t.Errorf("Banner(%s/%s) = %q, %v; want %q", c.status, c.reason, b, err, wantBanner)
+		}
 	}
 
 	r.store.SetStatus(id, domain.Deleted, "")
@@ -159,6 +166,7 @@ func TestModeAccessProfileAndLink(t *testing.T) {
 		"Profile":   func(i ids.ID) error { _, err := r.reg.Profile(ctx, i); return err },
 		"Mode":      func(i ids.ID) error { _, err := r.reg.Mode(ctx, i); return err },
 		"Access":    func(i ids.ID) error { _, err := r.reg.Access(ctx, i); return err },
+		"Banner":    func(i ids.ID) error { _, err := r.reg.Banner(ctx, i); return err },
 		"EntryLink": func(i ids.ID) error { _, err := r.reg.EntryLink(ctx, i); return err },
 	} {
 		if err := f(id); !errors.Is(err, app.ErrNotFound) {

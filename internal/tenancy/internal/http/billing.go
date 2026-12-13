@@ -14,6 +14,8 @@ import (
 
 // BillingService is what the console's billing endpoints need. *app.Console is one.
 type BillingService interface {
+	SuspendClinic(ctx context.Context, clinic ids.ID, reason domain.Reason, note string) (domain.Transition, error)
+	ReinstateClinic(ctx context.Context, clinic ids.ID, note string) (domain.Transition, error)
 	Plans(ctx context.Context) ([]domain.Plan, error)
 	SavePlan(ctx context.Context, in domain.PlanInput) (domain.Plan, error)
 	ClinicBilling(ctx context.Context, clinic ids.ID) (app.ClinicBilling, error)
@@ -483,4 +485,51 @@ func (h *console) creditNote(w http.ResponseWriter, r *http.Request, _ app.Opera
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, settledOut(res))
+}
+
+type lifecycleBody struct {
+	Reason string `json:"reason"`
+	Note   string `json:"note"`
+}
+
+func (h *console) lifecycleAnswer(w http.ResponseWriter, t domain.Transition) {
+	httpx.JSON(w, http.StatusOK, map[string]any{"from": string(t.From), "status": string(t.To), "reason": string(t.Reason), "mode": string(t.Mode)})
+}
+
+// suspend suspends a clinic for cause or incident.
+func (h *console) suspend(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	var b lifecycleBody
+	if !decode(w, r, &b) {
+		return
+	}
+	t, err := h.svc.SuspendClinic(r.Context(), id, domain.Reason(b.Reason), b.Note)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.lifecycleAnswer(w, t)
+}
+
+// reinstate brings a clinic suspended for cause or incident back.
+func (h *console) reinstate(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	id, err := ids.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.Error(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	var b lifecycleBody
+	if !decode(w, r, &b) {
+		return
+	}
+	t, err := h.svc.ReinstateClinic(r.Context(), id, b.Note)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.lifecycleAnswer(w, t)
 }

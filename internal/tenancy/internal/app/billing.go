@@ -24,14 +24,22 @@ type Billing struct {
 	// Clinics reads the clinic's row.
 	Clinics ports.Console
 	Store   ports.BillingStore
-	Clock   clock.Clock
-	Log     *slog.Logger
+	// Life suspends and reinstates by the operator's decision; the store that bills is the one by default.
+	Life  ports.LifecycleStore
+	Clock clock.Clock
+	Log   *slog.Logger
 }
 
 // NewBilling checks the dependencies.
 func NewBilling(b *Billing) (*Billing, error) {
 	if b.Clinics == nil || b.Store == nil {
 		return nil, errors.New("tenancy: Billing needs the clinic store and the billing store")
+	}
+	if b.Life == nil {
+		b.Life, _ = b.Store.(ports.LifecycleStore)
+	}
+	if b.Life == nil {
+		return nil, errors.New("tenancy: Billing needs a lifecycle store")
 	}
 	if b.Clock == nil {
 		b.Clock = clock.System{}

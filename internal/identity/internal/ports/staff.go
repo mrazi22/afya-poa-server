@@ -167,6 +167,11 @@ type StaffClinic struct {
 	Open bool
 	// OwnerOnly is true while the clinic is sealed (archived): only the owner can sign in.
 	OwnerOnly bool
+	// Banner is the notice staff see above their pages ("" for none): a late invoice, a restricted mode,
+	// a demo clinic. A code; the page has the words.
+	Banner string
+	// Locked is true when the clinic's mode does not allow its settings and team to be changed.
+	Locked bool
 }
 
 // StaffClinics is what Identity asks of Tenancy for staff. A clinic it has never heard of is closed.

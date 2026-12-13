@@ -216,6 +216,7 @@ func (s readSide) Profile(ctx context.Context, c ClinicID) (Profile, error) {
 }
 func (s readSide) Mode(ctx context.Context, c ClinicID) (Mode, error)     { return s.r.Mode(ctx, c) }
 func (s readSide) Access(ctx context.Context, c ClinicID) (Access, error) { return s.r.Access(ctx, c) }
+func (s readSide) Banner(ctx context.Context, c ClinicID) (Banner, error) { return s.r.Banner(ctx, c) }
 func (s readSide) EntryLink(ctx context.Context, c ClinicID) (string, error) {
 	return s.r.EntryLink(ctx, c)
 }
@@ -255,6 +256,7 @@ func (off) Entry(context.Context, string) (EntryPage, error)       { return Entr
 func (off) Profile(context.Context, ClinicID) (Profile, error)     { return Profile{}, ErrNotConfigured }
 func (off) Mode(context.Context, ClinicID) (Mode, error)           { return "", ErrNotConfigured }
 func (off) Access(context.Context, ClinicID) (Access, error)       { return Access{}, ErrNotConfigured }
+func (off) Banner(context.Context, ClinicID) (Banner, error)       { return "", ErrNotConfigured }
 func (off) EntryLink(context.Context, ClinicID) (string, error)    { return "", ErrNotConfigured }
 func (off) CurrentKey(context.Context, ClinicID) (Key, error)      { return Key{}, ErrNotConfigured }
 func (off) KeyVersion(context.Context, ClinicID, int) (Key, error) { return Key{}, ErrNotConfigured }

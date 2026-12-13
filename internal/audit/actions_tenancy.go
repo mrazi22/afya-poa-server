@@ -57,6 +57,20 @@ var (
 		Subjects: []string{"clinic"}, SubjectRequired: true,
 	})
 
+	// TenancyClinicSuspended: the operator suspended a clinic for cause or incident (its mode becomes READ_ONLY),
+	// with a fresh second factor and a note kept in the clinic's status history. Written in the transaction
+	// of the status change. The subject is the clinic. Suspension for non-payment is the clock's and is not here.
+	TenancyClinicSuspended = define("tenancy", "clinic.suspended", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicReinstated: the operator brought a clinic suspended for cause or incident back to ACTIVE.
+	TenancyClinicReinstated = define("tenancy", "clinic.reinstated", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
 	// TenancyPlatformRealDataOpened: the operator opened the real-data gate, so real clinics may go live,
 	// on the lawyer's two sign-offs (kept in the setting's history) and a typed confirmation. It takes no
 	// subject: the gate is the platform's.

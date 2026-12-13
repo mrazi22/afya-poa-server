@@ -107,7 +107,7 @@ func (r *ConsoleReads) Detail(ctx context.Context, clinic ids.ID) (domain.Clinic
 		}
 	}
 
-	hist, err := tx.Query(ctx, `SELECT coalesce(from_status::text, ''), to_status::text, coalesce(reason, ''), actor, at
+	hist, err := tx.Query(ctx, `SELECT coalesce(from_status::text, ''), to_status::text, coalesce(reason, ''), coalesce(note, ''), actor, at
 		FROM tenancy.status_history WHERE clinic_id = $1 ORDER BY id`, clinic)
 	if err != nil {
 		return d, false, fmt.Errorf("tenancy: read the history: %w", err)
@@ -115,7 +115,7 @@ func (r *ConsoleReads) Detail(ctx context.Context, clinic ids.ID) (domain.Clinic
 	defer hist.Close()
 	for hist.Next() {
 		var h domain.StatusChange
-		if err := hist.Scan(&h.From, &h.To, &h.Reason, &h.Actor, &h.At); err != nil {
+		if err := hist.Scan(&h.From, &h.To, &h.Reason, &h.Note, &h.Actor, &h.At); err != nil {
 			return d, false, fmt.Errorf("tenancy: read the history: %w", err)
 		}
 		d.History = append(d.History, h)
