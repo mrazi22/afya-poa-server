@@ -44,7 +44,11 @@ CREATE INDEX outbox_pending ON %[1]s.outbox (next_attempt_at, occurred_at)
 // Event is something that happened, to be announced to the other modules.
 type Event struct {
 	ID       ids.ID // optional; a new id is made when it is zero
-	ClinicID ids.ID // every event belongs to a clinic
+	ClinicID ids.ID // every event belongs to a clinic, unless it is the platform's
+	// Platform marks an event of the platform itself (a content release, a setting): it has no clinic,
+	// is stored with the nil id, and a consumer must not treat that id as a tenant. An event is either
+	// a clinic's or the platform's, never both.
+	Platform bool
 	// Type is the event name: lower-case words joined by dots, for example "payment.confirmed".
 	// It is also the routing key other modules subscribe to.
 	Type string
@@ -76,7 +80,10 @@ func NewWriter(schema string, c clock.Clock) (*Writer, error) {
 // Add records the event. Call it with the transaction of the change being announced: the event
 // then exists if and only if the change committed. It returns the event id.
 func (w *Writer) Add(ctx context.Context, q db.DBTX, e Event) (ids.ID, error) {
-	if e.ClinicID.IsZero() {
+	switch {
+	case e.Platform && !e.ClinicID.IsZero():
+		return ids.ID{}, errors.New("outbox: a platform event has no clinic id")
+	case !e.Platform && e.ClinicID.IsZero():
 		return ids.ID{}, errors.New("outbox: an event needs a clinic id")
 	}
 	if !typePattern.MatchString(e.Type) {

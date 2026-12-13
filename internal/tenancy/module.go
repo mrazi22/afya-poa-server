@@ -106,7 +106,7 @@ func New(d Deps) (*Module, error) {
 			return nil, errors.New("tenancy: APIDeps needs a Pool")
 		}
 		reg, err := app.NewRegistry(&app.Registry{
-			Reader: &postgres.Reader{Pool: d.API.Pool}, Vault: d.Vault, Clock: d.Clock, BaseURL: d.API.BaseURL, KeyTTL: d.API.KeyTTL,
+			Reader: &postgres.Reader{Pool: d.API.Pool}, Platform: &postgres.Reader{Pool: d.API.Pool}, Vault: d.Vault, Clock: d.Clock, BaseURL: d.API.BaseURL, KeyTTL: d.API.KeyTTL,
 		})
 		if err != nil {
 			return nil, err
@@ -160,15 +160,20 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 	if err != nil {
 		return err
 	}
+	contentStore := &postgres.Content{Pool: d.Console.Pool, Outbox: writer}
 	bill, err := app.NewBilling(&app.Billing{
-		Clinics: prov.Console, Store: &postgres.Billing{Pool: d.Console.Pool, Outbox: writer}, Clock: d.Clock, Log: d.Log,
+		Clinics: prov.Console, Store: &postgres.Billing{Pool: d.Console.Pool, Outbox: writer}, Settings: contentStore, Clock: d.Clock, Log: d.Log,
 	})
+	if err != nil {
+		return err
+	}
+	content, err := app.NewContent(&app.Content{Store: contentStore, Gate: &postgres.GoLive{Pool: d.Console.Pool, Outbox: writer}, Clock: d.Clock, Log: d.Log})
 	if err != nil {
 		return err
 	}
 	c, err := app.NewConsole(&app.Console{
 		Store: auth, Reader: &postgres.ConsoleReads{Pool: d.Console.Pool}, OIDC: si.OIDC, Facts: si.Facts,
-		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Bill: bill, Clock: d.Clock, Log: d.Log,
+		Secrets: app.Secrets{Hasher: si.Hasher}, Prov: prov, Live: live, Bill: bill, Content: content, Clock: d.Clock, Log: d.Log,
 	})
 	if err != nil {
 		return err
@@ -226,6 +231,13 @@ func (s readSide) CurrentKey(ctx context.Context, c ClinicID) (Key, error) {
 func (s readSide) KeyVersion(ctx context.Context, c ClinicID, v int) (Key, error) {
 	return s.r.KeyVersion(ctx, c, v)
 }
+func (s readSide) Setting(ctx context.Context, key string) (string, error) {
+	return s.r.Setting(ctx, key)
+}
+func (s readSide) OpenCountries(ctx context.Context) ([]string, error) { return s.r.OpenCountries(ctx) }
+func (s readSide) RequireSignoff(ctx context.Context, kind SignoffKind, hash []byte) error {
+	return s.r.RequireSignoff(ctx, kind, hash)
+}
 
 type writeSide struct{ p *app.Provisioner }
 
@@ -252,14 +264,17 @@ type off struct{}
 func (off) ResolveSlug(context.Context, string) (Resolved, error) {
 	return Resolved{}, ErrNotConfigured
 }
-func (off) Entry(context.Context, string) (EntryPage, error)       { return EntryPage{}, ErrNotConfigured }
-func (off) Profile(context.Context, ClinicID) (Profile, error)     { return Profile{}, ErrNotConfigured }
-func (off) Mode(context.Context, ClinicID) (Mode, error)           { return "", ErrNotConfigured }
-func (off) Access(context.Context, ClinicID) (Access, error)       { return Access{}, ErrNotConfigured }
-func (off) Banner(context.Context, ClinicID) (Banner, error)       { return "", ErrNotConfigured }
-func (off) EntryLink(context.Context, ClinicID) (string, error)    { return "", ErrNotConfigured }
-func (off) CurrentKey(context.Context, ClinicID) (Key, error)      { return Key{}, ErrNotConfigured }
-func (off) KeyVersion(context.Context, ClinicID, int) (Key, error) { return Key{}, ErrNotConfigured }
+func (off) Entry(context.Context, string) (EntryPage, error)          { return EntryPage{}, ErrNotConfigured }
+func (off) Profile(context.Context, ClinicID) (Profile, error)        { return Profile{}, ErrNotConfigured }
+func (off) Mode(context.Context, ClinicID) (Mode, error)              { return "", ErrNotConfigured }
+func (off) Access(context.Context, ClinicID) (Access, error)          { return Access{}, ErrNotConfigured }
+func (off) Banner(context.Context, ClinicID) (Banner, error)          { return "", ErrNotConfigured }
+func (off) EntryLink(context.Context, ClinicID) (string, error)       { return "", ErrNotConfigured }
+func (off) CurrentKey(context.Context, ClinicID) (Key, error)         { return Key{}, ErrNotConfigured }
+func (off) KeyVersion(context.Context, ClinicID, int) (Key, error)    { return Key{}, ErrNotConfigured }
+func (off) Setting(context.Context, string) (string, error)           { return "", ErrNotConfigured }
+func (off) OpenCountries(context.Context) ([]string, error)           { return nil, ErrNotConfigured }
+func (off) RequireSignoff(context.Context, SignoffKind, []byte) error { return ErrNotConfigured }
 func (off) CreateClinic(context.Context, NewClinic) (Provisioning, error) {
 	return Provisioning{}, ErrNotConfigured
 }

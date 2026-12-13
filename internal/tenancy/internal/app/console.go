@@ -51,6 +51,7 @@ type Console struct {
 	Prov    *Provisioner
 	Live    *GoLive
 	Bill    *Billing
+	Content *Content
 	Clock   clock.Clock
 	Log     *slog.Logger
 }
@@ -58,8 +59,8 @@ type Console struct {
 // NewConsole checks the dependencies: a console that could not check a token, keep a session, write
 // its audit entries or create a clinic must not start.
 func NewConsole(c *Console) (*Console, error) {
-	if c.Store == nil || c.Reader == nil || c.OIDC == nil || c.Facts == nil || c.Secrets == nil || c.Prov == nil || c.Live == nil || c.Bill == nil {
-		return nil, errors.New("tenancy: a Console needs a Store, Reader, OIDC, Facts, Secrets, Provisioner and GoLive")
+	if c.Store == nil || c.Reader == nil || c.OIDC == nil || c.Facts == nil || c.Secrets == nil || c.Prov == nil || c.Live == nil || c.Bill == nil || c.Content == nil {
+		return nil, errors.New("tenancy: a Console needs a Store, Reader, OIDC, Facts, Secrets, Provisioner, GoLive, Billing and Content")
 	}
 	if c.Clock == nil {
 		c.Clock = clock.System{}

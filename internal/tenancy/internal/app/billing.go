@@ -25,9 +25,12 @@ type Billing struct {
 	Clinics ports.Console
 	Store   ports.BillingStore
 	// Life suspends and reinstates by the operator's decision; the store that bills is the one by default.
-	Life  ports.LifecycleStore
-	Clock clock.Clock
-	Log   *slog.Logger
+	Life ports.LifecycleStore
+	// Settings gives invoice_due_days; without it, or when it cannot be read, an invoice falls due after
+	// the default days (domain.DueDays).
+	Settings ports.SettingReader
+	Clock    clock.Clock
+	Log      *slog.Logger
 }
 
 // NewBilling checks the dependencies.
@@ -387,7 +390,7 @@ func (b *Billing) Issue(ctx context.Context, drafts []ids.ID, expectedFirst stri
 		}
 		seen[id] = true
 	}
-	out, err := b.Store.Issue(ctx, drafts, expectedFirst, by, b.Clock.Now().UTC(), domain.DueDays, record)
+	out, err := b.Store.Issue(ctx, drafts, expectedFirst, by, b.Clock.Now().UTC(), DueDays(ctx, b.Settings, b.Log), record)
 	if err != nil {
 		if errors.Is(err, ports.ErrNoInvoice) {
 			return nil, ErrNotFound

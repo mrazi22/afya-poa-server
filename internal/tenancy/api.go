@@ -33,6 +33,10 @@ type (
 	Class = domain.Class
 	// Banner is the notice a clinic's staff see above their pages, as a code.
 	Banner = domain.Banner
+	// SignoffKind says what a sign-off approves: a form, a text, a list, a template, a country.
+	SignoffKind = domain.SignoffKind
+	// ContentHash is the SHA-256 of one exact version of some content.
+	ContentHash = domain.ContentHash
 	// Resolved is what a request needs to know about the clinic whose address it was sent to.
 	Resolved = app.Resolved
 	// Profile is the facts about a clinic that every module may read.
@@ -75,6 +79,15 @@ const (
 	BannerSealed   = domain.BannerSealed
 	BannerDemo     = domain.BannerDemo
 
+	SignoffBaseForm            = domain.SignoffBaseForm
+	SignoffSwahiliText         = domain.SignoffSwahiliText
+	SignoffConsentText         = domain.SignoffConsentText
+	SignoffEmergencyNumbers    = domain.SignoffEmergencyNumbers
+	SignoffReportTemplate      = domain.SignoffReportTemplate
+	SignoffControlledList      = domain.SignoffControlledList
+	SignoffMessageTemplates    = domain.SignoffMessageTemplates
+	SignoffReviewReplyGuidance = domain.SignoffReviewReplyGuidance
+
 	EntryOpen         = domain.EntryOpen
 	EntryNotOpenYet   = domain.EntryNotOpenYet
 	EntryNotTakingNew = domain.EntryNotTakingNew
@@ -99,6 +112,10 @@ var (
 	ErrSlugReserved = domain.ErrSlugReserved
 	// ErrIdempotencyMismatch: a clinic with that id exists with other details.
 	ErrIdempotencyMismatch = ports.ErrIdempotencyMismatch
+	// ErrNotSignedOff: no sign-off exists for exactly that content, so it must not be released.
+	ErrNotSignedOff = domain.ErrNotSignedOff
+	// ErrUnknownSetting: the key is not a platform setting.
+	ErrUnknownSetting = app.ErrUnknownSetting
 	// ErrKeyNotFound is what a Vault returns for a key it does not hold.
 	ErrKeyNotFound = ports.ErrKeyNotFound
 )
@@ -128,6 +145,16 @@ type Tenancy interface {
 	EntryLink(ctx context.Context, clinic ClinicID) (string, error)
 	// CurrentKey returns the key new data for the clinic is sealed with.
 	CurrentKey(ctx context.Context, clinic ClinicID) (Key, error)
+	// Setting returns a platform setting: what the operator saved, or its default. Keys are real_data_allowed,
+	// reviews_allowed, invoice_due_days and maintenance_banner; any other is ErrUnknownSetting.
+	Setting(ctx context.Context, key string) (string, error)
+	// OpenCountries lists the countries open for patients, as upper-case codes (design TC15). A clinic's
+	// allowed countries must be a subset of it.
+	OpenCountries(ctx context.Context) ([]string, error)
+	// RequireSignoff returns nil only when a person approved exactly this content (the same kind and
+	// SHA-256). A module publishes content only when it returns nil; ErrNotSignedOff means it did not, and
+	// any other error means the register could not be read, which also stops the release.
+	RequireSignoff(ctx context.Context, kind SignoffKind, hash []byte) error
 	// KeyVersion returns one version of the clinic's key, to open data sealed with it.
 	KeyVersion(ctx context.Context, clinic ClinicID, version int) (Key, error)
 }
@@ -216,6 +243,12 @@ const (
 	FactInvoiceIssued          = ports.FactInvoiceIssued
 	FactInvoicePaymentRecorded = ports.FactInvoicePaymentRecorded
 	FactInvoiceCreditNoted     = ports.FactInvoiceCreditNoted
+
+	FactSignoffRecorded = ports.FactSignoffRecorded
+	FactContentReleased = ports.FactContentReleased
+	FactCountryEnabled  = ports.FactCountryEnabled
+	FactCountryDisabled = ports.FactCountryDisabled
+	FactSettingChanged  = ports.FactSettingChanged
 )
 
 // Readiness is what a module tells Tenancy about a clinic's setup (design 3.3): the checks it needs
@@ -295,3 +328,20 @@ const (
 
 // ErrNoOwnerInvitation is a reissue for a clinic whose setup never wrote an owner invitation.
 var ErrNoOwnerInvitation = ports.ErrNoOwnerInvitation
+
+// HashOf returns the hash of content: what an owning module computes to ask RequireSignoff and what a
+// sign-off is recorded against.
+func HashOf(content []byte) ContentHash { return domain.HashOf(content) }
+
+// EventContentReleased, EventSignoffRecorded, EventCountryEnabled and the others are the platform's
+// events: they have no clinic. The owning module of each kind of content publishes on content.released.
+const (
+	EventContentReleased = domain.EventContentReleased
+	EventSignoffRecorded = domain.EventSignoffRecorded
+	EventCountryEnabled  = domain.EventCountryEnabled
+	EventCountryDisabled = domain.EventCountryDisabled
+	EventSettingChanged  = domain.EventSettingChanged
+)
+
+// ContentReleased is the payload of content.released.
+type ContentReleased = domain.ContentReleasedEvent

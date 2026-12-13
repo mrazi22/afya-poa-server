@@ -67,11 +67,14 @@ type EntryPage struct {
 // Registry is what the API's processes use: finding a clinic, its mode, what its patients may do,
 // and its keys. It never writes.
 type Registry struct {
-	Reader  ports.Reader
-	Vault   ports.Vault
-	Clock   clock.Clock
-	BaseURL string        // the platform's address, such as https://afyapoa.co.ke
-	KeyTTL  time.Duration // how long a key read from the secrets store is kept in memory; 0 means ten minutes
+	Reader ports.Reader
+	// Platform answers the platform-wide questions (Setting, OpenCountries, RequireSignoff). Without it
+	// they fail rather than guess.
+	Platform ports.PlatformReader
+	Vault    ports.Vault
+	Clock    clock.Clock
+	BaseURL  string        // the platform's address, such as https://afyapoa.co.ke
+	KeyTTL   time.Duration // how long a key read from the secrets store is kept in memory; 0 means ten minutes
 
 	mu    sync.Mutex
 	cache map[keyRef]cachedKey
@@ -206,4 +209,58 @@ func (r *Registry) EntryLink(ctx context.Context, id ids.ID) (string, error) {
 		return "", err
 	}
 	return r.BaseURL + "/c/" + c.Slug.String(), nil
+}
+
+var errNoPlatformReader = errors.New("tenancy: the platform's settings are not available in this process")
+
+// Setting returns a platform setting's value: what the operator saved, or the default. A key that is
+// not a setting is ErrUnknownSetting.
+func (r *Registry) Setting(ctx context.Context, key string) (string, error) {
+	def, ok := domain.SettingDefault(key)
+	if !ok {
+		return "", ErrUnknownSetting
+	}
+	if r.Platform == nil {
+		return "", errNoPlatformReader
+	}
+	v, set, err := r.Platform.PlatformSetting(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if !set {
+		return def, nil
+	}
+	if key == domain.SettingRealDataAllowed && v != "true" { // anything but "true" is closed
+		return "false", nil
+	}
+	return v, nil
+}
+
+// OpenCountries lists the countries open for patients (design TC15), as upper-case codes, sorted.
+func (r *Registry) OpenCountries(ctx context.Context) ([]string, error) {
+	if r.Platform == nil {
+		return nil, errNoPlatformReader
+	}
+	return r.Platform.OpenCountries(ctx)
+}
+
+// RequireSignoff returns nil only when some person approved exactly this content: the same kind and
+// the same SHA-256. Anything else, including a hash of the wrong length and a store that cannot be
+// read, is an error, so a module that publishes on nil never publishes on a doubt.
+func (r *Registry) RequireSignoff(ctx context.Context, kind domain.SignoffKind, hash []byte) error {
+	h, ok := domain.ContentHashOf(hash)
+	if !kind.Valid() || !ok {
+		return domain.ErrNotSignedOff
+	}
+	if r.Platform == nil {
+		return errNoPlatformReader
+	}
+	found, err := r.Platform.SignedOff(ctx, kind, h)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return domain.ErrNotSignedOff
+	}
+	return nil
 }

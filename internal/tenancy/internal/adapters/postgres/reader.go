@@ -101,3 +101,49 @@ func (r *Reader) Keys(ctx context.Context, id ids.ID) ([]ports.KeyRecord, error)
 	}
 	return out, nil
 }
+
+var _ ports.PlatformReader = (*Reader)(nil)
+
+// PlatformSetting implements ports.PlatformReader.
+func (r *Reader) PlatformSetting(ctx context.Context, key string) (string, bool, error) {
+	var value string
+	err := r.Pool.QueryRow(ctx, `SELECT value FROM tenancy.platform_setting WHERE key = $1`, key).Scan(&value)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("tenancy: read a platform setting: %w", err)
+	}
+	return value, true, nil
+}
+
+// OpenCountries implements ports.PlatformReader.
+func (r *Reader) OpenCountries(ctx context.Context) ([]string, error) {
+	rows, err := r.Pool.Query(ctx, `SELECT country FROM tenancy.country_policy WHERE patients_allowed ORDER BY country`)
+	if err != nil {
+		return nil, fmt.Errorf("tenancy: list the open countries: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var cc string
+		if err := rows.Scan(&cc); err != nil {
+			return nil, fmt.Errorf("tenancy: list the open countries: %w", err)
+		}
+		out = append(out, cc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tenancy: list the open countries: %w", err)
+	}
+	return out, nil
+}
+
+// SignedOff implements ports.PlatformReader.
+func (r *Reader) SignedOff(ctx context.Context, kind domain.SignoffKind, hash domain.ContentHash) (bool, error) {
+	var ok bool
+	err := r.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenancy.signoff WHERE kind = $1 AND content_hash = $2)`, string(kind), hash[:]).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("tenancy: look for a sign-off: %w", err)
+	}
+	return ok, nil
+}

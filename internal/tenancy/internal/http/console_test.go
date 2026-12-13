@@ -40,6 +40,8 @@ type rig struct {
 	clock  *clock.Fake
 	logs   *bytes.Buffer
 	op     domain.Operator
+	// content is the register, the countries and the settings behind the console.
+	content *fake.Content
 }
 
 func newRig(t *testing.T) *rig {
@@ -62,11 +64,16 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bill, err := app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Clock: clk})
+	r.content = fake.NewContent()
+	bill, err := app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Settings: r.content, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Bill: bill, Clock: clk})
+	ct, err := app.NewContent(&app.Content{Store: r.content, Gate: r.store, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Bill: bill, Content: ct, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,14 +767,14 @@ func TestTheRealDataGateRefusesWhatIsNotAYesOrNoAndAnUnknownSetting(t *testing.T
 		"a value that is neither":   {"real_data_allowed", map[string]any{"value": "yes"}, 422},
 		"no value":                  {"real_data_allowed", map[string]any{}, 422},
 		"a field nobody knows":      {"real_data_allowed", map[string]any{"value": "false", "force": true}, 400},
-		"a setting nobody defined":  {"reviews_allowed", map[string]any{"value": "false"}, 404},
+		"a setting nobody defined":  {"no_such_setting", map[string]any{"value": "false"}, 404},
 		"a boolean, not its string": {"real_data_allowed", map[string]any{"value": false}, 400},
 	} {
 		if w := put(tc.key, tc.body); w.Code != tc.code {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
 		}
 	}
-	if w := r.do(call{method: "GET", path: "/v1/platform/settings/reviews_allowed", cookie: cookie}); w.Code != 404 {
+	if w := r.do(call{method: "GET", path: "/v1/platform/settings/no_such_setting", cookie: cookie}); w.Code != 404 {
 		t.Errorf("reading an unknown setting: %d", w.Code)
 	}
 	// Closing a closed gate is fine and writes nothing.

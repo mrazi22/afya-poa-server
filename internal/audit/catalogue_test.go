@@ -216,6 +216,11 @@ func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 		{TenancyInvoiceCreditNoted, "tenancy.invoice.credit_noted", "invoice"},
 		{TenancyPlatformRealDataOpened, "tenancy.platform.real_data_opened", ""},
 		{TenancyPlatformRealDataClosed, "tenancy.platform.real_data_closed", ""},
+		{TenancySignoffRecorded, "tenancy.signoff.recorded", "signoff"},
+		{TenancyContentReleased, "tenancy.content.released", "release"},
+		{TenancyCountryEnabled, "tenancy.country.enabled", ""},
+		{TenancyCountryDisabled, "tenancy.country.disabled", ""},
+		{TenancySettingChanged, "tenancy.setting.changed", ""},
 	} {
 		def, ok := catalogue.Lookup(tc.key)
 		if !ok {
