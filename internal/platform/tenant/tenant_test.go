@@ -1,9 +1,11 @@
 package tenant_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -194,5 +196,43 @@ func TestVerifyAppRoleRefusesRolesThatSkipRowSecurity(t *testing.T) {
 				t.Errorf("err = %v, want ErrUnsafeRole mentioning %q", err, c.want)
 			}
 		})
+	}
+}
+
+// Design section 10 lists "any missing-context error" as an alert; the alert is a log line a person can search for.
+func TestAMissingOrChangedClinicIsLoggedAsAnAlertWithItsRunbook(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	if err := tenant.InTx(context.Background(), nil, func(pgx.Tx) error { return nil }); !errors.Is(err, tenant.ErrNoTenant) {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"level=ERROR", "alert=" + tenant.AlertMissingContext, "docs/runbooks/missing-tenant-context.md"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the missing-clinic line lacks %q: %s", want, logs.String())
+		}
+	}
+
+	pool, _ := testkit.Postgres(t)
+	clinic := ids.New()
+	logs.Reset()
+	err := tenant.InTx(tenant.With(context.Background(), clinic), pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `SELECT set_config('app.clinic_id', $1, true)`, ids.New().String())
+		return err
+	})
+	if !errors.Is(err, tenant.ErrContextChanged) {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"level=ERROR", "alert=" + tenant.AlertContextChanged, clinic.String()} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the changed-clinic line lacks %q: %s", want, logs.String())
+		}
+	}
+	// A call that works says nothing.
+	logs.Reset()
+	if err := tenant.InTx(tenant.With(context.Background(), clinic), pool, func(pgx.Tx) error { return nil }); err != nil || logs.Len() != 0 {
+		t.Errorf("a good call: %v, log %q", err, logs.String())
 	}
 }

@@ -40,6 +40,7 @@ type ConsoleService interface {
 	List(ctx context.Context, f domain.ListFilter) ([]domain.ClinicSummary, error)
 	Clinic(ctx context.Context, clinic ids.ID) (domain.ClinicDetail, error)
 	Health(ctx context.Context) (domain.Health, error)
+	Alerts(ctx context.Context) (app.AlertReport, error)
 	ReissueOwnerInvitation(ctx context.Context, clinic ids.ID) (ports.OwnerInvitation, error)
 	OwnerState(ctx context.Context, clinic ids.ID) (ports.OwnerState, error)
 	Checklist(ctx context.Context, clinic ids.ID) (app.Checklist, error)
@@ -127,6 +128,7 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("POST /v1/platform/releases/{kind}", h.signed(h.release)),
 		r("PUT /v1/platform/countries/{cc}", h.signed(h.setCountry)),
 		r("GET /v1/platform/health", h.signed(h.health)),
+		r("GET /v1/platform/alerts", h.signed(h.alerts)),
 	}, nil
 }
 
@@ -619,6 +621,25 @@ func (h *console) health(w http.ResponseWriter, r *http.Request, _ app.OperatorV
 		"pending_over_30_days": hl.PendingOverLimit, "failed_steps": hl.FailedSteps, "stuck_setups": hl.StuckSetups,
 		"operators": hl.Operators, "live_sessions": hl.LiveSessions,
 	})
+}
+
+// alerts lists the alerts that are firing: key, severity, a fixed sentence, a count, the first clinics' ids and the
+// runbook to follow. Never a name, a contact or a module's own words.
+func (h *console) alerts(w http.ResponseWriter, r *http.Request, _ app.OperatorView) {
+	rep, err := h.svc.Alerts(r.Context())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(rep.Alerts))
+	for _, a := range rep.Alerts {
+		clinics := make([]string, len(a.Clinics))
+		for i, c := range a.Clinics {
+			clinics[i] = c.String()
+		}
+		out = append(out, map[string]any{"key": string(a.Key), "severity": string(a.Severity), "summary": a.Summary, "count": a.Count, "clinics": clinics, "runbook": "docs/runbooks/" + a.Runbook})
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"at": rep.At.UTC().Format(time.RFC3339), "alerts": out})
 }
 
 // decode reads a small JSON body and refuses anything it does not know.

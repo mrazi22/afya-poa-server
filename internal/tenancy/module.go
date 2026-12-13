@@ -122,6 +122,7 @@ type Module struct {
 	operators     Operators
 	exit          ExitOwner
 	jobs          BillingJobs
+	alerts        AlertJobs
 }
 
 // jobRunner runs the billing jobs and the exit's clock together, as the console's ticker calls them.
@@ -138,6 +139,10 @@ func (j jobRunner) RunJobs(ctx context.Context) (JobReport, error) {
 	return rep, errors.Join(berr, xerr)
 }
 
+type alertRunner struct{ w *app.AlertWatch }
+
+func (a alertRunner) RunAlerts(ctx context.Context) (AlertRun, error) { return a.w.Run(ctx) }
+
 // New returns the module.
 func New(d Deps) (*Module, error) {
 	if d.Vault == nil {
@@ -146,7 +151,7 @@ func New(d Deps) (*Module, error) {
 	if d.Clock == nil {
 		d.Clock = clock.System{}
 	}
-	m := &Module{tenancy: off{}, platform: off{}, operators: off{}, jobs: off{}, exit: off{}}
+	m := &Module{tenancy: off{}, platform: off{}, operators: off{}, jobs: off{}, alerts: off{}, exit: off{}}
 
 	if d.API != nil {
 		if d.API.Pool == nil {
@@ -273,6 +278,7 @@ func (m *Module) buildConsole(d Deps, prov *app.Provisioner) error {
 		return err
 	}
 	m.console, m.consoleRoutes, m.jobs, m.exit = c, routes, jobRunner{bill: bill, exit: exit}, ownerExit{exit}
+	m.alerts = alertRunner{w: c.Watch}
 	return nil
 }
 
@@ -293,6 +299,18 @@ func (m *Module) ConsoleRoutes() []httpx.Route { return m.consoleRoutes }
 // BillingJobs returns the billing-day batch and the late-payment clock, for the console process's
 // ticker to run. It answers ErrNotConfigured when the process did not build the console's side.
 func (m *Module) BillingJobs() BillingJobs { return m.jobs }
+
+// Jobs returns the billing jobs and the alerts' watch together, for the console process's timers.
+func (m *Module) Jobs() ConsoleJobs {
+	return struct {
+		BillingJobs
+		AlertJobs
+	}{m.jobs, m.alerts}
+}
+
+// AlertJobs returns the alerts' watch, for the console process's ticker. It answers ErrNotConfigured when the
+// process did not set Console.
+func (m *Module) AlertJobs() AlertJobs { return m.alerts }
 
 // Exit returns the owner's side of the way out. It answers ErrNotConfigured when the process did not build the
 // console's side.
@@ -430,6 +448,7 @@ func (o operatorAdmin) Disable(ctx context.Context, subject string) error {
 	return setOperator(ctx, o.store, o.clock.Now(), subject, domain.OperatorDisabled)
 }
 func (off) RunJobs(context.Context) (JobReport, error)          { return JobReport{}, ErrNotConfigured }
+func (off) RunAlerts(context.Context) (AlertRun, error)         { return AlertRun{}, ErrNotConfigured }
 func (off) Add(context.Context, string, string) (ids.ID, error) { return ids.ID{}, ErrNotConfigured }
 func (off) Enable(context.Context, string) error                { return ErrNotConfigured }
 func (off) Disable(context.Context, string) error               { return ErrNotConfigured }

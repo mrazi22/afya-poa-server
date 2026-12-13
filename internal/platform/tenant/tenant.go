@@ -16,11 +16,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mrazi22/afya-poa-server/internal/platform/db"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
+)
+
+// The alert names these errors log under (the key "alert"), for whoever watches the logs.
+const (
+	AlertMissingContext = "missing_tenant_context"
+	AlertContextChanged = "tenant_context_changed"
 )
 
 // Errors returned by this package.
@@ -62,6 +69,9 @@ func From(ctx context.Context) (ids.ID, bool) {
 func InTx(ctx context.Context, b db.Beginner, fn func(tx pgx.Tx) error) error {
 	clinic, ok := From(ctx)
 	if !ok {
+		// Design section 10: "any missing-context error" is an alert. The row-level security already answers it
+		// with no rows, so nothing leaks; the line is what tells a person that a route forgot the clinic.
+		slog.ErrorContext(ctx, "tenant: a database call was made with no clinic in the context", "alert", AlertMissingContext, "runbook", "docs/runbooks/missing-tenant-context.md")
 		return ErrNoTenant
 	}
 	want := clinic.String()
@@ -77,6 +87,7 @@ func InTx(ctx context.Context, b db.Beginner, fn func(tx pgx.Tx) error) error {
 			return fmt.Errorf("tenant: check the clinic: %w", err)
 		}
 		if got != want {
+			slog.ErrorContext(ctx, "tenant: the clinic setting changed during a transaction", "alert", AlertContextChanged, "clinic", want, "runbook", "docs/runbooks/missing-tenant-context.md")
 			return ErrContextChanged
 		}
 		return nil
