@@ -29,6 +29,10 @@ type (
 	Access = domain.Access
 	// Entry is what the public entry page of a clinic says.
 	Entry = domain.Entry
+	// Class is what a command does to a clinic, as far as its mode cares.
+	Class = domain.Class
+	// Banner is the notice a clinic's staff see above their pages, as a code.
+	Banner = domain.Banner
 	// Resolved is what a request needs to know about the clinic whose address it was sent to.
 	Resolved = app.Resolved
 	// Profile is the facts about a clinic that every module may read.
@@ -55,6 +59,21 @@ const (
 	ModeWindDown = domain.WindDown
 	ModeReadOnly = domain.ReadOnly
 	ModeSealed   = domain.Sealed
+
+	ClassRead    = domain.ClassRead
+	ClassSignIn  = domain.ClassSignIn
+	ClassWork    = domain.ClassWork
+	ClassStart   = domain.ClassStart
+	ClassAdmin   = domain.ClassAdmin
+	ClassBilling = domain.ClassBilling
+	ClassExport  = domain.ClassExport
+
+	BannerNone     = domain.BannerNone
+	BannerPastDue  = domain.BannerPastDue
+	BannerWindDown = domain.BannerWindDown
+	BannerReadOnly = domain.BannerReadOnly
+	BannerSealed   = domain.BannerSealed
+	BannerDemo     = domain.BannerDemo
 
 	EntryOpen         = domain.EntryOpen
 	EntryNotOpenYet   = domain.EntryNotOpenYet
@@ -102,6 +121,9 @@ type Tenancy interface {
 	Mode(ctx context.Context, clinic ClinicID) (Mode, error)
 	// Access returns what the clinic's patients may do now: sign in, and start a consultation.
 	Access(ctx context.Context, clinic ClinicID) (Access, error)
+	// Banner returns the notice the clinic's staff see above their pages: a restricted mode first, then a
+	// late invoice, then the demo notice. An empty banner is none.
+	Banner(ctx context.Context, clinic ClinicID) (Banner, error)
 	// EntryLink returns the clinic's public address, such as https://afyapoa.co.ke/c/mercy-clinic.
 	EntryLink(ctx context.Context, clinic ClinicID) (string, error)
 	// CurrentKey returns the key new data for the clinic is sealed with.
@@ -181,6 +203,8 @@ const (
 
 	FactClinicManualCheckRecorded = ports.FactClinicManualCheckRecorded
 	FactClinicWentLive            = ports.FactClinicWentLive
+	FactClinicSuspended           = ports.FactClinicSuspended
+	FactClinicReinstated          = ports.FactClinicReinstated
 	FactRealDataOpened            = ports.FactRealDataOpened
 	FactRealDataClosed            = ports.FactRealDataClosed
 

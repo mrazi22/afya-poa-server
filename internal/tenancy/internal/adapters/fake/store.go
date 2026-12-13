@@ -27,6 +27,8 @@ type HistoryRow struct {
 	Actor  string
 	// Reason is why, where the change said (the billing clock does).
 	Reason string
+	// Note is what the operator wrote with a suspension or a reinstatement.
+	Note string
 }
 
 // An Event is one row of the fake outbox.

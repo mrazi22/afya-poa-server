@@ -150,11 +150,21 @@ func (c tenancyStaffClinics) StaffClinic(ctx context.Context, clinic ids.ID) (id
 	if err != nil {
 		return identity.StaffClinic{}, err
 	}
+	banner, err := c.t.Banner(ctx, clinic)
+	if errors.Is(err, tenancy.ErrNotFound) {
+		return identity.StaffClinic{}, nil
+	}
+	if err != nil {
+		return identity.StaffClinic{}, err
+	}
 	name := p.DisplayName
 	if name == "" {
 		name = p.LegalName
 	}
-	return identity.StaffClinic{Slug: p.Slug, Name: name, Open: true, OwnerOnly: mode == tenancy.ModeSealed}, nil
+	return identity.StaffClinic{
+		Slug: p.Slug, Name: name, Open: true, OwnerOnly: mode == tenancy.ModeSealed,
+		Banner: string(banner), Locked: !mode.Allows(tenancy.ClassAdmin),
+	}, nil
 }
 
 func (c tenancyStaffClinics) BySlug(ctx context.Context, slug string) (ids.ID, bool, error) {
@@ -348,6 +358,8 @@ var consoleActions = map[tenancy.Fact]audit.ActionKey{
 
 	tenancy.FactClinicManualCheckRecorded: audit.TenancyClinicManualCheckRecorded,
 	tenancy.FactClinicWentLive:            audit.TenancyClinicWentLive,
+	tenancy.FactClinicSuspended:           audit.TenancyClinicSuspended,
+	tenancy.FactClinicReinstated:          audit.TenancyClinicReinstated,
 	tenancy.FactRealDataOpened:            audit.TenancyPlatformRealDataOpened,
 	tenancy.FactRealDataClosed:            audit.TenancyPlatformRealDataClosed,
 

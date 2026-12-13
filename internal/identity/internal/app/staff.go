@@ -40,6 +40,10 @@ var (
 	// ErrClinicClosed means the clinic cannot be worked in: it does not exist, or it is sealed and the
 	// person is not its owner.
 	ErrClinicClosed = errors.New("identity: that clinic cannot be worked in")
+
+	// ErrClinicLocked means the clinic's mode (suspended, sealed) does not allow its team to be changed.
+	// Taking a person's access away and ending sessions stay allowed: they protect.
+	ErrClinicLocked = errors.New("identity: the clinic is restricted and its team cannot be changed now")
 	// ErrNotStaff means the call needs a signed-in staff member working in a clinic.
 	ErrNotStaff = errors.New("identity: this needs a signed-in staff member working in a clinic")
 	// ErrNotPlatform means only the platform operator may do that.
@@ -382,6 +386,8 @@ type ClinicChoice struct {
 	Slug   string
 	Name   string
 	Roles  []domain.Role
+	// Banner is the notice to show above this clinic's pages, as a code ("" for none).
+	Banner string
 }
 
 // StaffView is what the person's own page may be told about its session.
@@ -447,7 +453,7 @@ func (s *Staff) Authenticate(ctx context.Context, token string, activity Activit
 		if !s.mayWork(info, c.Roles) {
 			continue
 		}
-		view.Clinics = append(view.Clinics, ClinicChoice{Clinic: c.Clinic, Slug: info.Slug, Name: info.Name, Roles: c.Roles})
+		view.Clinics = append(view.Clinics, ClinicChoice{Clinic: c.Clinic, Slug: info.Slug, Name: info.Name, Roles: c.Roles, Banner: info.Banner})
 	}
 	p := principal.Principal{Kind: principal.Staff, ID: user.ID, SessionID: sess.ID}
 	ctx = principal.With(ctx, p)
@@ -586,6 +592,9 @@ func (s *Staff) invite(ctx context.Context, clinic ids.ID, email string, role do
 	if !info.Open || info.Slug == "" {
 		return Invited{}, ErrClinicClosed
 	}
+	if info.Locked {
+		return Invited{}, ErrClinicLocked
+	}
 	emailHash, err := s.Secrets.HashEmail(email)
 	if err != nil {
 		return Invited{}, err
@@ -670,8 +679,17 @@ func (s *Staff) SetRoles(ctx context.Context, user ids.ID, change domain.RoleCha
 	if err := change.Validate(); err != nil {
 		return err
 	}
-	now := s.Clock.Now()
 	removed := len(change.Roles) == 0
+	if !removed { // taking access away is protective and stays allowed; giving it is not
+		info, err := s.Clinics.StaffClinic(ctx, a.Clinic)
+		if err != nil {
+			return err
+		}
+		if info.Locked {
+			return ErrClinicLocked
+		}
+	}
+	now := s.Clock.Now()
 	err = s.Store.InTx(ctx, a.Clinic, func(tx ports.StaffTx) error {
 		// Lock the owners first: two changes that would each leave one owner must not both pass.
 		owners, err := tx.ActiveOwners(ctx)

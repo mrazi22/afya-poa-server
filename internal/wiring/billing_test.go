@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/mrazi22/afya-poa-server/internal/platform/clock"
 	"github.com/mrazi22/afya-poa-server/internal/platform/crypto"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
+	"github.com/mrazi22/afya-poa-server/internal/platform/tenant"
 	"github.com/mrazi22/afya-poa-server/internal/platform/testkit"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy"
 	"github.com/mrazi22/afya-poa-server/internal/wiring"
@@ -42,6 +44,7 @@ func newBillingEnv(t *testing.T, clk *clock.Fake) *consoleEnv {
 	e := &consoleEnv{t: t, owner: owner, kc: &stubKeycloak{}, ident: &recordingIdentity{}, now: clk.Now}
 	e.mod, err = wiring.Tenancy(wiring.TenancyDeps{
 		Clock: clk, Vault: &memVault{},
+		API: &tenancy.APIDeps{Pool: pool, BaseURL: "https://afyapoa.example"},
 		Console: &tenancy.ConsoleDeps{
 			Pool: pool, Identity: e.ident,
 			SignIn: &tenancy.SignInDeps{OIDC: wiring.ConsoleOIDC(consoleOIDCAdapter{e.kc}), Facts: wiring.ConsoleFacts(trail.Audit()), Hasher: hasher, WebBase: consoleWeb},
@@ -227,5 +230,112 @@ func TestTheClinicSideOfTheDatabaseSeesBillingOnlyThroughItsColumnsAndItsOwnClin
 		if _, err := app.Exec(context.Background(), q); err == nil {
 			t.Errorf("the clinic side could run %q", q)
 		}
+	}
+}
+
+// commandStatus runs one command of this class through the guard, as the API would for this clinic.
+func commandStatus(e *consoleEnv, clinic ids.ID, class tenancy.Class) int {
+	h := tenancy.Guard(e.mod.Tenancy(), class, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	req := httptest.NewRequest("POST", "/x", nil).WithContext(tenant.With(context.Background(), clinic))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w.Code
+}
+
+func TestSuspendingForCauseHoldsAtTheGuardAndInIdentityAndNothingButTheOperatorLiftsIt(t *testing.T) {
+	clk := clock.NewFake(time.Date(2160, 5, 10, 9, 0, 0, 0, time.UTC))
+	e := newBillingEnv(t, clk)
+	subject := newSubject()
+	op := e.addOperator(subject)
+	cookie, problem := e.signIn(subject, clk.Now(), true)
+	if cookie == "" {
+		t.Fatalf("sign-in refused: %q", problem)
+	}
+	id := ids.New()
+	t.Cleanup(func() { (&tenancyEnv{t: t, owner: e.owner}).remove(id) })
+	if w := e.do("POST", "/v1/platform/clinics", cookie, map[string]any{
+		"id": id.String(), "slug": "hold-" + id.String()[24:], "kind": "REAL", "legal_name": "L", "display_name": "D", "owner_email": "o@hold.example",
+	}); w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	env := &tenancyEnv{t: t, owner: e.owner}
+	env.setStatus(id, "ACTIVE")
+	staff := wiring.TenancyStaffClinics(e.mod.Tenancy())
+	look := func() (locked bool, banner string) {
+		t.Helper()
+		sc, err := staff.StaffClinic(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sc.Locked, sc.Banner
+	}
+
+	if locked, banner := look(); locked || banner != "" || commandStatus(e, id, tenancy.ClassStart) != 204 {
+		t.Fatalf("an active clinic: locked %v banner %q", locked, banner)
+	}
+
+	base := "/v1/platform/clinics/" + id.String()
+	if w := e.do("POST", base+"/suspend", cookie, map[string]any{"reason": "CAUSE", "note": "a patient complained"}); w.Code != 200 || w.json(t)["mode"] != "READ_ONLY" {
+		t.Fatalf("suspend: %d %s", w.Code, w.Body.String())
+	}
+	for class, want := range map[tenancy.Class]int{
+		tenancy.ClassRead: 204, tenancy.ClassBilling: 204, tenancy.ClassExport: 204, tenancy.ClassSignIn: 204,
+		tenancy.ClassWork: 423, tenancy.ClassStart: 423, tenancy.ClassAdmin: 423,
+	} {
+		if got := commandStatus(e, id, class); got != want {
+			t.Errorf("%s while suspended for cause: %d, want %d", class, got, want)
+		}
+	}
+	if locked, banner := look(); !locked || banner != "READ_ONLY" {
+		t.Errorf("Identity is told locked %v banner %q", locked, banner)
+	}
+	if st, why := e.status(id); st != "SUSPENDED" || why != "CAUSE" {
+		t.Errorf("status %s for %s", st, why)
+	}
+	if n := e.count(`SELECT count(*) FROM tenancy.outbox WHERE clinic_id = $1 AND type = 'clinic.suspended' AND payload->>'mode' = 'READ_ONLY' AND payload->>'reason' = 'CAUSE'`, id); n != 1 {
+		t.Errorf("%d clinic.suspended events", n)
+	}
+	if n := e.count(`SELECT count(*) FROM tenancy.status_history WHERE clinic_id = $1 AND reason = 'CAUSE' AND note = 'a patient complained'`, id); n != 1 {
+		t.Errorf("%d history rows with the note", n)
+	}
+
+	// The clock does not undo it, however long it runs.
+	clk.Set(time.Date(2160, 6, 30, 9, 0, 0, 0, time.UTC))
+	if rep, err := e.mod.BillingJobs().RunJobs(context.Background()); err != nil || len(rep.Changed) != 0 {
+		t.Errorf("the jobs: %+v, %v", rep, err)
+	}
+	if st, why := e.status(id); st != "SUSPENDED" || why != "CAUSE" {
+		t.Errorf("after the clock: %s for %s", st, why)
+	}
+
+	// Reinstating needs a note and a fresh second factor; then everything runs again.
+	cookie, _ = e.signIn(subject, clk.Now(), true) // the session of the 10th of May has ended
+	if w := e.do("POST", base+"/reinstate", cookie, map[string]any{"note": " "}); w.Code != 422 {
+		t.Errorf("a reinstatement with no note: %d", w.Code)
+	}
+	if w := e.do("POST", base+"/reinstate", cookie, map[string]any{"note": "cleared by review"}); w.Code != 200 || w.json(t)["status"] != "ACTIVE" {
+		t.Fatalf("reinstate: %d %s", w.Code, w.Body.String())
+	}
+	if locked, banner := look(); locked || banner != "" || commandStatus(e, id, tenancy.ClassStart) != 204 {
+		t.Errorf("after reinstating: locked %v banner %q", locked, banner)
+	}
+
+	// The modes the billing clock sets hold the same way: past due only warns, non-payment winds down.
+	env.setStatus(id, "PAST_DUE")
+	if locked, banner := look(); locked || banner != "PAST_DUE" || commandStatus(e, id, tenancy.ClassStart) != 204 {
+		t.Errorf("past due: locked %v banner %q", locked, banner)
+	}
+	env.setStatus(id, "SUSPENDED") // setStatus gives SUSPENDED the reason NONPAYMENT
+	if locked, banner := look(); locked || banner != "WIND_DOWN" || commandStatus(e, id, tenancy.ClassStart) != 423 || commandStatus(e, id, tenancy.ClassWork) != 204 {
+		t.Errorf("wound down: locked %v banner %q", locked, banner)
+	}
+
+	var actions []string
+	for _, r := range e.platformTrail(op) {
+		actions = append(actions, r.Action)
+	}
+	want := "tenancy.console.login.succeeded,tenancy.clinic.create_requested,tenancy.clinic.suspended,tenancy.console.login.succeeded,tenancy.clinic.reinstated"
+	if strings.Join(actions, ",") != want {
+		t.Errorf("the platform's trail:\n got %v\nwant %s", actions, want)
 	}
 }

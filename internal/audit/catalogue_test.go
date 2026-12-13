@@ -204,6 +204,8 @@ func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 		{TenancyClinicOwnerLinkIssued, "tenancy.clinic.owner_link_issued", "clinic"},
 		{TenancyClinicManualCheckRecorded, "tenancy.clinic.manual_check_recorded", "clinic"},
 		{TenancyClinicWentLive, "tenancy.clinic.went_live", "clinic"},
+		{TenancyClinicSuspended, "tenancy.clinic.suspended", "clinic"},
+		{TenancyClinicReinstated, "tenancy.clinic.reinstated", "clinic"},
 		{TenancyPlanChanged, "tenancy.plan.changed", "plan"},
 		{TenancyClinicBillingDaySet, "tenancy.clinic.billing_day_set", "clinic"},
 		{TenancyClinicSubscriptionChanged, "tenancy.clinic.subscription_changed", "clinic"},

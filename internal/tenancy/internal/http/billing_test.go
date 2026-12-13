@@ -325,3 +325,61 @@ func TestABillingFailureSaysNothingAboutItself(t *testing.T) {
 		t.Error("the failure was not logged")
 	}
 }
+
+func TestSuspendingAndReinstatingOverHTTP(t *testing.T) {
+	r := newRig(t)
+	cookie := r.signIn()
+	id := r.makeClinic(cookie, "paused", "REAL")
+	r.store.SetStatus(ids.MustParse(id), domain.Active, "")
+	do := func(path string, body any) (int, map[string]any) {
+		w := r.do(call{method: "POST", path: "/v1/platform/clinics/" + id + path, cookie: cookie, origin: web, body: body})
+		return w.Code, r.json(w)
+	}
+
+	if code, got := do("/suspend", map[string]any{"reason": "NONPAYMENT", "note": ""}); code != 422 || errCode(got) != "invalid" || !strings.Contains(jsonOf(got), `"reason"`) || !strings.Contains(jsonOf(got), `"note"`) {
+		t.Errorf("a wrong form: %d %v", code, got)
+	}
+	if code, got := do("/suspend", map[string]any{"reason": "CAUSE", "note": "a patient complained", "unknown": 1}); code != 400 {
+		t.Errorf("an unknown field: %d %v", code, got)
+	}
+	code, got := do("/suspend", map[string]any{"reason": "CAUSE", "note": "a patient complained"})
+	if code != 200 || got["status"] != "SUSPENDED" || got["mode"] != "READ_ONLY" || got["reason"] != "CAUSE" || got["from"] != "ACTIVE" {
+		t.Fatalf("suspend: %d %v", code, got)
+	}
+	if code, got := do("/suspend", map[string]any{"reason": "CAUSE", "note": "again"}); code != 409 || errCode(got) != "wrong_state" {
+		t.Errorf("suspending twice: %d %v", code, got)
+	}
+	code, got = do("/reinstate", map[string]any{"note": "cleared by review"})
+	if code != 200 || got["status"] != "ACTIVE" || got["mode"] != "NORMAL" {
+		t.Fatalf("reinstate: %d %v", code, got)
+	}
+	if code, got := do("/reinstate", map[string]any{"note": "again"}); code != 409 || errCode(got) != "wrong_state" {
+		t.Errorf("reinstating twice: %d %v", code, got)
+	}
+	other := ids.New().String()
+	for _, p := range []string{"suspend", "reinstate"} {
+		w := r.do(call{method: "POST", path: "/v1/platform/clinics/" + other + "/" + p, cookie: cookie, origin: web, body: map[string]any{"reason": "CAUSE", "note": "x"}})
+		if w.Code != 404 {
+			t.Errorf("%s of an unknown clinic: %d", p, w.Code)
+		}
+		w = r.do(call{method: "POST", path: "/v1/platform/clinics/nope/" + p, cookie: cookie, origin: web, body: map[string]any{}})
+		if w.Code != 404 {
+			t.Errorf("%s of an id that is not an id: %d", p, w.Code)
+		}
+		// Anyone without a session, a page from another site, and a stale second factor.
+		path := "/v1/platform/clinics/" + id + "/" + p
+		if w := r.do(call{method: "POST", path: path, origin: web, body: "{}"}); w.Code != 401 {
+			t.Errorf("%s without a session: %d", p, w.Code)
+		}
+		if w := r.do(call{method: "POST", path: path, cookie: cookie, origin: "https://evil.example", body: "{}"}); w.Code != 403 || errCode(r.json(w)) != "bad_origin" {
+			t.Errorf("%s from another site: %d", p, w.Code)
+		}
+	}
+	r.clock.Advance(domain.StepUpWindow + time.Minute)
+	for _, p := range []string{"suspend", "reinstate"} {
+		w := r.do(call{method: "POST", path: "/v1/platform/clinics/" + id + "/" + p, cookie: cookie, origin: web, body: map[string]any{"reason": "CAUSE", "note": "x"}})
+		if w.Code != 403 || errCode(r.json(w)) != "step_up" {
+			t.Errorf("%s with a stale second factor: %d %s", p, w.Code, w.Body.String())
+		}
+	}
+}

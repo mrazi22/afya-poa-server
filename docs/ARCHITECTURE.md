@@ -121,6 +121,8 @@ Going live (Tenancy S3): a clinic opens when a checklist computed on the spot pa
 
 Billing (Tenancy S4): the operator sets plans and a clinic's subscription; a batch drafts one invoice per clinic per cycle, the operator issues drafts (gapless numbers, a fresh second factor), records payments and credit notes, and a clock moves a REAL clinic to PAST_DUE after 1 day late and SUSPENDED (NONPAYMENT) after 14, back to ACTIVE when nothing is late. Amounts are integer cents of KES. See [ADR 0014](adr/0014-tenancy-s4-billing.md).
 
+Modes (Tenancy S5): every command has a class (READ, SIGN_IN, WORK, START, ADMIN, BILLING, EXPORT) and the clinic's mode decides which classes run; `tenancy.Guard(t, class, log)` refuses the rest with 423 before the handler, reading the mode on every request. The operator can suspend a REAL clinic for cause or incident (READ_ONLY) and reinstate it, with a fresh second factor and a note. See [ADR 0015](adr/0015-tenancy-s5-modes.md).
+
 To register them: the module's public package embeds that folder and exposes it as `Migrations() fs.FS`, and `internal/wiring/migrations.go` adds one line for it, in dependency order (tenancy, audit, identity, then the rest). `task migrate` (`cmd/migrate`) creates each schema if needed and applies what is pending. A module's version table lives inside its schema (`<module>.goose_version`), so dropping the schema removes the module completely. See [ADR 0002](adr/0002-migrations.md).
 
 ## Running locally

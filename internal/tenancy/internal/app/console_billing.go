@@ -129,3 +129,21 @@ func (c *Console) IssueCreditNote(ctx context.Context, invoice ids.ID, amountMin
 	}
 	return c.Bill.IssueCredit(ctx, invoice, amountMinor, reason, c.invoiceRecorder(ports.FactInvoiceCreditNoted))
 }
+
+// SuspendClinic suspends a REAL clinic for cause or incident (READ_ONLY). It needs a fresh second factor
+// and a note; the entry is written in the same transaction as the change.
+func (c *Console) SuspendClinic(ctx context.Context, clinic ids.ID, reason domain.Reason, note string) (domain.Transition, error) {
+	if _, err := c.sensitive(ctx); err != nil {
+		return domain.Transition{}, err
+	}
+	return c.Bill.Suspend(ctx, clinic, reason, note, c.recorder(ports.FactClinicSuspended, ports.Subject{Kind: "clinic", ID: clinic}))
+}
+
+// ReinstateClinic returns a clinic suspended for cause or incident to ACTIVE, with a fresh second factor
+// and a note.
+func (c *Console) ReinstateClinic(ctx context.Context, clinic ids.ID, note string) (domain.Transition, error) {
+	if _, err := c.sensitive(ctx); err != nil {
+		return domain.Transition{}, err
+	}
+	return c.Bill.Reinstate(ctx, clinic, note, c.recorder(ports.FactClinicReinstated, ports.Subject{Kind: "clinic", ID: clinic}))
+}

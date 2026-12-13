@@ -117,8 +117,10 @@ type StatusChange struct {
 	From   Status
 	To     Status
 	Reason string
-	Actor  string
-	At     time.Time
+	// Note is what the operator wrote when they suspended or reinstated the clinic.
+	Note  string
+	Actor string
+	At    time.Time
 }
 
 // ClinicDetail is one clinic as the console shows it: the summary, its details, where its setup stands

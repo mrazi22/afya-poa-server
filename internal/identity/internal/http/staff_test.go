@@ -43,12 +43,15 @@ type rig struct {
 	auth   *authorizer
 	clinic ids.ID
 	logs   *bytes.Buffer
+	// clinics is what Tenancy says about the clinic: tests change it.
+	clinics *fake.StaffClinics
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	r := &rig{t: t, oidc: fake.NewOIDC(), mail: &fake.StaffMailer{}, clock: clock.NewFake(time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)), auth: &authorizer{}, clinic: ids.New(), logs: &bytes.Buffer{}}
 	clinics := fake.NewStaffClinics()
+	r.clinics = clinics
 	clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true})
 	cat := authz.NewCatalogue()
 	manage := cat.Define("staff.manage", authz.Rule{Doc: "t", Staff: []authz.StaffGrant{{Role: domain.Owner, If: authz.Always}}})
@@ -424,5 +427,29 @@ func TestRoutesRefuseAWebAddressThatIsNotAnOrigin(t *testing.T) {
 		if _, err := identityhttp.Routes(r.svc, identityhttp.Config{WebBase: bad}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestARestrictedClinicShowsItsBannerAndRefusesNewTeamWithAnAnswerThePageCanReadAsLocked(t *testing.T) {
+	r := newRig(t)
+	c := r.ownerCookie()
+	r.clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true, Banner: "READ_ONLY", Locked: true})
+
+	got := r.do("GET", "/v1/staff/me", nil, []*nethttp.Cookie{c}, nil)
+	clinics, _ := got.json()["clinics"].([]any)
+	if got.Code != 200 || len(clinics) != 1 || clinics[0].(map[string]any)["banner"] != "READ_ONLY" {
+		t.Errorf("me: %d %s", got.Code, got.Body)
+	}
+	sent := len(r.mail.Sent)
+	got = r.do("POST", "/v1/admin/staff/invitations", map[string]string{"email": "a@b.com", "role": "nurse"}, []*nethttp.Cookie{c}, nil)
+	if got.Code != 423 || got.json()["error"].(map[string]any)["code"] != "clinic_locked" || len(r.mail.Sent) != sent {
+		t.Errorf("invite: %d %s", got.Code, got.Body)
+	}
+
+	// No banner for a clinic with nothing to say.
+	r.clinics.Set(r.clinic, ports.StaffClinic{Slug: "mercy", Name: "Mercy Clinic", Open: true})
+	got = r.do("GET", "/v1/staff/me", nil, []*nethttp.Cookie{c}, nil)
+	if strings.Contains(got.Body.String(), "banner") {
+		t.Errorf("me: %s", got.Body)
 	}
 }
