@@ -69,4 +69,52 @@ var (
 	TenancyPlatformRealDataClosed = define("tenancy", "platform.real_data_closed", domain.Def{
 		Category: domain.Platform, Retention: domain.RetainFinancial,
 	})
+
+	// TenancyPlanChanged: the operator created a plan or changed its name, price, credits or whether it is on offer. The subject is the plan; what it was and became is in the plan row and its price on every invoice already issued.
+	TenancyPlanChanged = define("tenancy", "plan.changed", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"plan"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicBillingDaySet: the operator set the day of the month a clinic's billing cycle starts. The subject is the clinic.
+	TenancyClinicBillingDaySet = define("tenancy", "clinic.billing_day_set", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyClinicSubscriptionChanged: the operator added a plan to a clinic or changed one: the plan, an agreed price, the dates. The subject is the clinic.
+	TenancyClinicSubscriptionChanged = define("tenancy", "clinic.subscription_changed", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"clinic"}, SubjectRequired: true,
+	})
+
+	// TenancyInvoiceEdited: the operator changed the lines of a draft invoice. The subject is the invoice.
+	TenancyInvoiceEdited = define("tenancy", "invoice.edited", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"invoice"}, SubjectRequired: true,
+	})
+
+	// TenancyInvoiceVoided: the operator threw a draft invoice away. The subject is the invoice.
+	TenancyInvoiceVoided = define("tenancy", "invoice.voided", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"invoice"}, SubjectRequired: true,
+	})
+
+	// TenancyInvoiceIssued: the operator issued an invoice, which numbered it and made it final. One entry for each invoice of a batch, all in the transaction of the batch. The subject is the invoice.
+	TenancyInvoiceIssued = define("tenancy", "invoice.issued", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"invoice"}, SubjectRequired: true,
+	})
+
+	// TenancyInvoicePaymentRecorded: the operator recorded a payment against an invoice, with a fresh second factor. The amount and reference are in the payment record. The subject is the invoice.
+	TenancyInvoicePaymentRecorded = define("tenancy", "invoice.payment_recorded", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"invoice"}, SubjectRequired: true,
+	})
+
+	// TenancyInvoiceCreditNoted: the operator issued a credit note against an invoice, with a fresh second factor and a reason. The subject is the invoice.
+	TenancyInvoiceCreditNoted = define("tenancy", "invoice.credit_noted", domain.Def{
+		Category: domain.Platform, Retention: domain.RetainFinancial,
+		Subjects: []string{"invoice"}, SubjectRequired: true,
+	})
 )

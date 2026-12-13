@@ -183,6 +183,15 @@ const (
 	FactClinicWentLive            = ports.FactClinicWentLive
 	FactRealDataOpened            = ports.FactRealDataOpened
 	FactRealDataClosed            = ports.FactRealDataClosed
+
+	FactPlanChanged            = ports.FactPlanChanged
+	FactBillingDaySet          = ports.FactBillingDaySet
+	FactSubscriptionChanged    = ports.FactSubscriptionChanged
+	FactInvoiceEdited          = ports.FactInvoiceEdited
+	FactInvoiceVoided          = ports.FactInvoiceVoided
+	FactInvoiceIssued          = ports.FactInvoiceIssued
+	FactInvoicePaymentRecorded = ports.FactInvoicePaymentRecorded
+	FactInvoiceCreditNoted     = ports.FactInvoiceCreditNoted
 )
 
 // Readiness is what a module tells Tenancy about a clinic's setup (design 3.3): the checks it needs
@@ -215,6 +224,15 @@ type Operators interface {
 	// Disable stops an operator at once: their sessions end with it. ErrNotFound if none is listed.
 	Disable(ctx context.Context, subject string) error
 }
+
+// BillingJobs is the billing-day batch and the late-payment clock. Both are idempotent: a run that is
+// cut short or repeated changes nothing twice. A clinic that fails is logged and the others go on.
+type BillingJobs interface {
+	RunJobs(ctx context.Context) (JobReport, error)
+}
+
+// JobReport is what one run of the billing jobs did.
+type JobReport = app.JobReport
 
 // InfisicalConfig says where the clinic keys are kept and how to log in to the secrets store.
 type InfisicalConfig = infisical.Config

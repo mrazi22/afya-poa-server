@@ -89,10 +89,18 @@ func (e env) clean(t *testing.T, clinics ...ids.ID) {
 			return
 		}
 		for _, c := range clinics {
-			for _, table := range []string{"tenancy.manual_check_history", "tenancy.manual_check", "tenancy.status_history", "tenancy.provision_step", "tenancy.clinic_key", "tenancy.outbox", "tenancy.clinic"} {
+			for _, table := range []string{"tenancy.invoice_milestone", "tenancy.credit_note", "tenancy.invoice_payment", "tenancy.invoice_line", "tenancy.invoice",
+				"tenancy.subscription_item", "tenancy.billing_account", "tenancy.manual_check_history", "tenancy.manual_check", "tenancy.status_history", "tenancy.provision_step", "tenancy.clinic_key", "tenancy.outbox", "tenancy.clinic"} {
 				if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE clinic_id = $1`, c); err != nil {
 					t.Errorf("cleanup %s: %v", table, err)
 				}
+			}
+		}
+		// What billing tests made that belongs to no clinic: their plans, and the numbers they used (in
+		// years no real clock reaches).
+		for _, sql := range []string{`DELETE FROM tenancy.plan WHERE name LIKE 'test-pg-%'`, `DELETE FROM tenancy.invoice_counter WHERE year >= 2100`} {
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Errorf("cleanup: %v", err)
 			}
 		}
 		if err := tx.Commit(ctx); err != nil {

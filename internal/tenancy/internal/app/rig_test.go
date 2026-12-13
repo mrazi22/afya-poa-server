@@ -27,6 +27,7 @@ type rig struct {
 	prov  *app.Provisioner
 	reg   *app.Registry
 	live  *app.GoLive
+	bill  *app.Billing
 	ready *fake.Readiness // Identity's readiness, as the console process lists it
 	op    principal.Principal
 }
@@ -47,6 +48,10 @@ func newRig(t *testing.T) *rig {
 		Clinics: r.store, Store: r.store, Clock: clk,
 		Sources: []ports.ReadinessSource{{Module: "identity", Readiness: r.ready}},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.bill, err = app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}

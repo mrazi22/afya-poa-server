@@ -25,6 +25,8 @@ type HistoryRow struct {
 	From   domain.Status
 	To     domain.Status
 	Actor  string
+	// Reason is why, where the change said (the billing clock does).
+	Reason string
 }
 
 // An Event is one row of the fake outbox.
@@ -54,6 +56,9 @@ type Store struct {
 	gateLog     []GateChange
 	activated   []domain.ClinicActivated
 	activatedAt map[ids.ID]time.Time
+
+	// Billing (billing.go).
+	bill billing
 }
 
 var (
@@ -67,7 +72,7 @@ func NewStore(now func() time.Time) *Store {
 	s := &Store{
 		clinics: map[ids.ID]domain.Clinic{}, slugs: map[domain.Slug]ids.ID{}, reserved: map[string]bool{},
 		steps: map[ids.ID]map[domain.Step]domain.StepState{}, keys: map[ids.ID][]ports.KeyRecord{},
-		failures: map[string]error{}, now: now, manual: map[ids.ID]map[string]domain.ManualCheck{}, activatedAt: map[ids.ID]time.Time{},
+		failures: map[string]error{}, now: now, manual: map[ids.ID]map[string]domain.ManualCheck{}, activatedAt: map[ids.ID]time.Time{}, bill: newBilling(),
 	}
 	for _, w := range DefaultReserved {
 		s.reserved[w] = true

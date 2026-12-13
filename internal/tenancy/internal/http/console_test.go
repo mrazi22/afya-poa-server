@@ -62,7 +62,11 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Clock: clk})
+	bill, err := app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Bill: bill, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
