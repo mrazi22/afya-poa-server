@@ -219,6 +219,8 @@ func (e *staffEnv) cleanUp() {
 		for _, q := range []string{
 			`DELETE FROM identity.membership WHERE clinic_id = $1`, `DELETE FROM identity.invitation WHERE clinic_id = $1`,
 			`DELETE FROM identity.outbox WHERE clinic_id = $1`, `DELETE FROM audit.entry WHERE clinic_id = $1`,
+			`DELETE FROM tenancy.export_part WHERE clinic_id = $1`, `DELETE FROM tenancy.export_bundle WHERE clinic_id = $1`,
+			`DELETE FROM tenancy.erasure WHERE clinic_id = $1`,
 			`DELETE FROM tenancy.invoice_milestone WHERE clinic_id = $1`, `DELETE FROM tenancy.credit_note WHERE clinic_id = $1`,
 			`DELETE FROM tenancy.invoice_payment WHERE clinic_id = $1`, `DELETE FROM tenancy.invoice_line WHERE clinic_id = $1`,
 			`DELETE FROM tenancy.invoice WHERE clinic_id = $1`, `DELETE FROM tenancy.subscription_item WHERE clinic_id = $1`,

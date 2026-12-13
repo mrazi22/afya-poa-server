@@ -689,6 +689,10 @@ func EventFor(to Status) string {
 		return EventPastDue
 	case Suspended:
 		return EventSuspended
+	case Archived:
+		return EventArchived
+	case Deleted:
+		return EventErased
 	default:
 		return EventReinstated
 	}

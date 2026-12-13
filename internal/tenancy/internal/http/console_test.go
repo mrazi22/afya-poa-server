@@ -42,9 +42,16 @@ type rig struct {
 	op     domain.Operator
 	// content is the register, the countries and the settings behind the console.
 	content *fake.Content
+	blobs   *fake.Blobs
+	intake  *fake.Module
+	notes   *fake.Module
+	exit    *app.Exit
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigWith(t, nil) }
+
+// newRigWith is the rig with the exit changed before it is built.
+func newRigWith(t *testing.T, tweak func(e *app.Exit)) *rig {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC))
 	r := &rig{t: t, store: fake.NewStore(clk.Now), cs: fake.NewConsoleStore(), oidc: &fake.OIDC{Issuer: "https://kc.example/realms/platform"},
@@ -53,7 +60,8 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov, err := app.NewProvisioner(&app.Provisioner{Console: r.store, Vault: fake.NewVault(), Identity: r.ident, Clock: clk})
+	vault := fake.NewVault()
+	prov, err := app.NewProvisioner(&app.Provisioner{Console: r.store, Vault: vault, Identity: r.ident, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +77,24 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.blobs, r.intake, r.notes = fake.NewBlobs(), fake.NewModule("intake"), fake.NewModule("records")
+	exitDeps := &app.Exit{
+		Clinics: r.store, Store: r.store, Vault: vault, Blobs: r.blobs,
+		Participants: []ports.Participant{r.intake.Participant(), r.notes.Participant()}, Required: []string{"intake", "records"}, Clock: clk,
+	}
+	if tweak != nil {
+		tweak(exitDeps)
+	}
+	exit, err := app.NewExit(exitDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exit = exit
 	ct, err := app.NewContent(&app.Content{Store: r.content, Gate: r.store, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Bill: bill, Content: ct, Clock: clk})
+	svc, err := app.NewConsole(&app.Console{Store: r.cs, Reader: r.reader, OIDC: r.oidc, Facts: r.facts, Secrets: app.Secrets{Hasher: hasher}, Prov: prov, Live: live, Bill: bill, Content: ct, Exit: exit, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}

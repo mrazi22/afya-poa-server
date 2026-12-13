@@ -221,6 +221,13 @@ func TestTenancyConsoleActionsAreInTheCatalogue(t *testing.T) {
 		{TenancyCountryEnabled, "tenancy.country.enabled", ""},
 		{TenancyCountryDisabled, "tenancy.country.disabled", ""},
 		{TenancySettingChanged, "tenancy.setting.changed", ""},
+		{TenancyClinicArchived, "tenancy.clinic.archived", "clinic"},
+		{TenancyClinicReopened, "tenancy.clinic.reopened", "clinic"},
+		{TenancyClinicExportPrepared, "tenancy.clinic.export_prepared", "clinic"},
+		{TenancyClinicErasureStarted, "tenancy.clinic.erasure_started", "clinic"},
+		{TenancyClinicErased, "tenancy.clinic.erased", "clinic"},
+		{TenancyKeyDestroyed, "tenancy.key.destroyed", "clinic"},
+		{TenancyClinicDemoReset, "tenancy.clinic.demo_reset", "clinic"},
 	} {
 		def, ok := catalogue.Lookup(tc.key)
 		if !ok {

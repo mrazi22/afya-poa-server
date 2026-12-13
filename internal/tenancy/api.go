@@ -6,8 +6,11 @@ package tenancy
 
 import (
 	"context"
+	"io"
 
+	"github.com/mrazi22/afya-poa-server/internal/platform/db"
 	"github.com/mrazi22/afya-poa-server/internal/platform/ids"
+	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/blobs"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/infisical"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/adapters/postgres"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy/internal/app"
@@ -249,6 +252,14 @@ const (
 	FactCountryEnabled  = ports.FactCountryEnabled
 	FactCountryDisabled = ports.FactCountryDisabled
 	FactSettingChanged  = ports.FactSettingChanged
+
+	FactClinicArchived = ports.FactClinicArchived
+	FactClinicReopened = ports.FactClinicReopened
+	FactExportPrepared = ports.FactExportPrepared
+	FactErasureStarted = ports.FactErasureStarted
+	FactClinicErased   = ports.FactClinicErased
+	FactKeyDestroyed   = ports.FactKeyDestroyed
+	FactDemoReset      = ports.FactDemoReset
 )
 
 // Readiness is what a module tells Tenancy about a clinic's setup (design 3.3): the checks it needs
@@ -345,3 +356,82 @@ const (
 
 // ContentReleased is the payload of content.released.
 type ContentReleased = domain.ContentReleasedEvent
+
+// The way out (Tenancy S7). Every module that holds a clinic's data registers one Participant: how it writes
+// its part of the export bundle and how it erases its data. The names are the modules' own ("intake",
+// "records"); ExitDeps.Required lists every module that must be registered before a bundle or an erasure runs.
+type (
+	// Participant is one module in the exit.
+	Participant = ports.Participant
+	// ClinicExporter is what a module implements to write its part of an export bundle.
+	ClinicExporter = ports.ClinicExporter
+	// ClinicEraser is what a module implements to erase its data.
+	ClinicEraser = ports.ClinicEraser
+	// BundleWriter is what a module writes its export through.
+	BundleWriter = ports.BundleWriter
+	// ErasureProof is what a module is given with the order to erase.
+	ErasureProof = ports.ErasureProof
+	// ErasureKind says whether an erasure is a clinic's deletion or a demo reset.
+	ErasureKind = ports.ErasureKind
+	// BundleStore is the object store of export bundles.
+	BundleStore = ports.BundleStore
+)
+
+// The kinds of erasure.
+const (
+	EraseClinic = ports.EraseClinic
+	EraseDemo   = ports.EraseDemo
+)
+
+// NewDirBundleStore returns an object store for export bundles on a directory (made if missing). Objects are
+// sealed with the clinic's key before they arrive, so the directory holds nothing readable. It is for one
+// server; an S3-compatible store can replace it behind BundleStore.
+func NewDirBundleStore(dir string) (BundleStore, error) {
+	d, err := blobs.NewDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// ExportBundle is an export bundle with each module's progress; Erasure is the state of a clinic's erasure.
+type (
+	ExportBundle = domain.ExportBundle
+	Erasure      = domain.Erasure
+)
+
+// ExitOwner is the owner's side of the way out (design D6, steps 1 to 6): closing the clinic, building and
+// confirming the export, and downloading it. The caller (the API's owner routes, in a later step) has checked who
+// the owner is and that their second factor is fresh, and passes the entry it writes in the clinic's own chain as
+// record, which runs in the transaction of the change. It answers ErrNotConfigured in a process that did not build
+// the console's side, and every call is checked against the clinic's state: only a REAL clinic can leave.
+type ExitOwner interface {
+	// RequestClosure suspends the clinic with reason CLOSURE (WIND_DOWN: consults already paid finish).
+	RequestClosure(ctx context.Context, clinic ClinicID, owner ids.ID, record Record) error
+	// StartExport builds the export bundle, or carries on the one being built. When a module could not write its
+	// part it returns the bundle (still BUILDING) and domain.ErrExportIncomplete's error; call it again to retry.
+	StartExport(ctx context.Context, clinic ClinicID, owner ids.ID, record Record) (ExportBundle, error)
+	// Bundle returns one of the clinic's bundles with its progress.
+	Bundle(ctx context.Context, clinic ClinicID, bundle ids.ID) (ExportBundle, error)
+	// ConfirmExport records that the owner has their records: they type the clinic's name. The clinic is archived
+	// if it was only suspended and the 14 days of cooling-off begin.
+	ConfirmExport(ctx context.Context, clinic ClinicID, bundle ids.ID, typedName string, owner ids.ID, record Record) (Erasure, error)
+	// WriteBundle writes the bundle as a zip after checking every part and the manifest against their checksums.
+	WriteBundle(ctx context.Context, clinic ClinicID, bundle ids.ID, w io.Writer) error
+}
+
+// Record is what the caller writes in the same transaction as a change, usually an audit entry.
+type Record = func(ctx context.Context, tx db.DBTX) error
+
+// The ways the exit refuses, as the caller maps them.
+var (
+	ErrExportIncomplete   = domain.ErrExportIncomplete
+	ErrBundleNotReady     = domain.ErrBundleNotReady
+	ErrTampered           = domain.ErrTampered
+	ErrNameMismatch       = domain.ErrNameMismatch
+	ErrParticipantMissing = domain.ErrParticipantMissing
+	ErrNoBundleStore      = domain.ErrNoBundleStore
+	ErrEraseIncomplete    = app.ErrEraseIncomplete
+	ErrRealClinic         = domain.ErrRealClinic
+	ErrNotReadyToErase    = domain.ErrNotReadyToErase
+)

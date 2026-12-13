@@ -31,8 +31,13 @@ type rig struct {
 	// content is the register, the countries and the settings; ct is the service over it.
 	content *fake.Content
 	ct      *app.Content
-	ready   *fake.Readiness // Identity's readiness, as the console process lists it
-	op      principal.Principal
+	// The way out: the object store, two modules that hold data and the service over them.
+	blobs  *fake.Blobs
+	intake *fake.Module
+	notes  *fake.Module
+	exit   *app.Exit
+	ready  *fake.Readiness // Identity's readiness, as the console process lists it
+	op     principal.Principal
 }
 
 func newRig(t *testing.T) *rig {
@@ -60,6 +65,14 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	r.bill, err = app.NewBilling(&app.Billing{Clinics: r.store, Store: r.store, Settings: r.content, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.blobs, r.intake, r.notes = fake.NewBlobs(), fake.NewModule("intake"), fake.NewModule("records")
+	r.exit, err = app.NewExit(&app.Exit{
+		Clinics: r.store, Store: r.store, Vault: r.vault, Blobs: r.blobs,
+		Participants: []ports.Participant{r.intake.Participant(), r.notes.Participant()}, Required: []string{"intake", "records"}, Clock: clk,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,10 +1,14 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	crand "crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +31,8 @@ type Vault struct {
 	fail  error
 	gets  int
 	makes int
+
+	destroyed []vaultRef
 }
 
 var _ ports.Vault = (*Vault)(nil)
@@ -63,6 +69,27 @@ func (v *Vault) Create(_ context.Context, clinic ids.ID, version int) error {
 	v.keys[ref] = k
 	v.makes++
 	return nil
+}
+
+// Destroy implements ports.Vault. Destroyed lists what was destroyed, for tests.
+func (v *Vault) Destroy(_ context.Context, clinic ids.ID, version int) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.fail != nil {
+		return v.fail
+	}
+	delete(v.keys, vaultRef{clinic, version})
+	v.destroyed = append(v.destroyed, vaultRef{clinic, version})
+	return nil
+}
+
+// Destroyed returns how many destroy calls were made, and Has whether a key still exists.
+func (v *Vault) Destroyed() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.destroyed) }
+func (v *Vault) Has(clinic ids.ID, version int) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	_, ok := v.keys[vaultRef{clinic, version}]
+	return ok
 }
 
 // Get implements ports.Vault.
@@ -182,4 +209,92 @@ func (i *Identity) Reissued() []ports.ReissueRequest {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return append([]ports.ReissueRequest(nil), i.reissued...)
+}
+
+// Blobs is an in-memory object store for bundles.
+type Blobs struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+	fail    map[string]error
+}
+
+var _ ports.BundleStore = (*Blobs)(nil)
+
+// NewBlobs returns an empty store.
+func NewBlobs() *Blobs { return &Blobs{objects: map[string][]byte{}, fail: map[string]error{}} }
+
+// Fail makes the named method (Put, Get or DeletePrefix) return err until it is called with nil.
+func (b *Blobs) Fail(method string, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err == nil {
+		delete(b.fail, method)
+		return
+	}
+	b.fail[method] = err
+}
+
+// Put implements ports.BundleStore.
+func (b *Blobs) Put(_ context.Context, key string, r io.Reader) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.fail["Put"]; err != nil {
+		return err
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	b.objects[key] = data
+	return nil
+}
+
+// Get implements ports.BundleStore.
+func (b *Blobs) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.fail["Get"]; err != nil {
+		return nil, err
+	}
+	data, ok := b.objects[key]
+	if !ok {
+		return nil, ports.ErrObjectNotFound
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// DeletePrefix implements ports.BundleStore.
+func (b *Blobs) DeletePrefix(_ context.Context, prefix string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.fail["DeletePrefix"]; err != nil {
+		return err
+	}
+	for k := range b.objects {
+		if strings.HasPrefix(k, prefix) {
+			delete(b.objects, k)
+		}
+	}
+	return nil
+}
+
+// Keys lists the keys held, and Corrupt changes the stored bytes of one object, for tests of tampering.
+func (b *Blobs) Keys() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for k := range b.objects {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Corrupt flips a byte of the object.
+func (b *Blobs) Corrupt(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if d := b.objects[key]; len(d) > 0 {
+		d[len(d)-1] ^= 0xff
+	}
 }

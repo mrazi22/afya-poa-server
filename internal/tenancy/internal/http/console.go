@@ -49,6 +49,7 @@ type ConsoleService interface {
 	SetGate(ctx context.Context, req app.GateRequest) (app.GateView, error)
 	BillingService
 	ContentService
+	ExitService
 }
 
 var _ ConsoleService = (*app.Console)(nil)
@@ -98,6 +99,12 @@ func ConsoleRoutes(svc ConsoleService, cfg ConsoleConfig) ([]httpx.Route, error)
 		r("POST /v1/platform/clinics/{id}/go-live", h.signed(h.goLive)),
 		r("POST /v1/platform/clinics/{id}/suspend", h.signed(h.suspend)),
 		r("POST /v1/platform/clinics/{id}/reinstate", h.signed(h.reinstate)),
+		r("GET /v1/platform/clinics/{id}/exit", h.signed(h.exit)),
+		r("POST /v1/platform/clinics/{id}/exports", h.signed(h.prepareExport)),
+		r("POST /v1/platform/clinics/{id}/archive", h.signed(h.archive)),
+		r("POST /v1/platform/clinics/{id}/reopen", h.signed(h.reopen)),
+		r("POST /v1/platform/clinics/{id}/erase", h.signed(h.erase)),
+		r("POST /v1/platform/clinics/{id}/reset", h.signed(h.resetDemo)),
 		r("GET /v1/platform/settings/{key}", h.signed(h.setting)),
 		r("PUT /v1/platform/settings/{key}", h.signed(h.setSetting)),
 		r("GET /v1/platform/plans", h.signed(h.plans)),
@@ -249,6 +256,20 @@ func (h *console) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusConflict, "already_recorded")
 	case errors.Is(err, domain.ErrAlreadyReleased):
 		httpx.Error(w, r, http.StatusConflict, "already_released")
+	case errors.Is(err, domain.ErrNameMismatch):
+		httpx.Error(w, r, http.StatusUnprocessableEntity, "name_mismatch")
+	case errors.Is(err, domain.ErrNotReadyToErase):
+		httpx.Error(w, r, http.StatusConflict, "not_ready_to_erase")
+	case errors.Is(err, domain.ErrErasureStarted):
+		httpx.Error(w, r, http.StatusConflict, "erasure_started")
+	case errors.Is(err, domain.ErrRealClinic):
+		httpx.Error(w, r, http.StatusConflict, "real_clinic")
+	case errors.Is(err, domain.ErrParticipantMissing):
+		httpx.Error(w, r, http.StatusConflict, "modules_missing")
+	case errors.Is(err, domain.ErrNoBundleStore):
+		httpx.Error(w, r, http.StatusServiceUnavailable, "no_bundle_store")
+	case errors.Is(err, app.ErrEraseIncomplete):
+		httpx.Error(w, r, http.StatusBadGateway, "erase_incomplete")
 	case errors.Is(err, domain.ErrConfirmation):
 		httpx.Error(w, r, http.StatusUnprocessableEntity, "confirmation")
 	case errors.Is(err, ports.ErrGateStale):

@@ -89,6 +89,10 @@ type Vault interface {
 	Create(ctx context.Context, clinic ids.ID, version int) error
 	// Get returns the key, or ErrKeyNotFound.
 	Get(ctx context.Context, clinic ids.ID, version int) ([]byte, error)
+	// Destroy removes the key for good. Only the erase saga calls it, and it is the saga's last step.
+	// Destroying a key that is already gone, or never was, is not an error. Nothing sealed with it can be
+	// opened afterwards, in the database or in a backup.
+	Destroy(ctx context.Context, clinic ids.ID, version int) error
 }
 
 // ProvisionRequest is what Identity needs to set a clinic up.

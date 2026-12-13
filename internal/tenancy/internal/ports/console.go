@@ -56,6 +56,14 @@ const (
 	FactCountryEnabled  Fact = "country.enabled"
 	FactCountryDisabled Fact = "country.disabled"
 	FactSettingChanged  Fact = "setting.changed"
+
+	FactClinicArchived Fact = "clinic.archived"
+	FactClinicReopened Fact = "clinic.reopened"
+	FactExportPrepared Fact = "clinic.export_prepared"
+	FactErasureStarted Fact = "clinic.erasure_started"
+	FactClinicErased   Fact = "clinic.erased"
+	FactKeyDestroyed   Fact = "key.destroyed"
+	FactDemoReset      Fact = "clinic.demo_reset"
 )
 
 // Subject is what a fact was done to: a kind such as "clinic" and the id.
