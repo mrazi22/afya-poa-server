@@ -159,6 +159,33 @@ func TestTheOwnersExitActionsAreInTheCatalogue(t *testing.T) {
 	}
 }
 
+// TestPaymentsActionsAreInTheCatalogue pins the three actions Payments M0 records: money made real, a
+// waiver, and money owed back. All are CHANGE entries kept as financial records, with the payment or refund
+// as the required subject and no reason.
+func TestPaymentsActionsAreInTheCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		key     ActionKey
+		name    string
+		subject string
+	}{
+		{PaymentsPaymentConfirmed, "payments.payment.confirmed", "payment"},
+		{PaymentsPaymentWaived, "payments.payment.waived", "payment"},
+		{PaymentsRefundRequested, "payments.refund.requested", "refund"},
+	} {
+		def, ok := catalogue.Lookup(tc.key)
+		if !ok {
+			t.Errorf("%s is not in the catalogue", tc.name)
+			continue
+		}
+		if tc.key.String() != tc.name || def.Category != domain.Change || def.Retention != domain.RetainFinancial || def.Category.FailOpen() {
+			t.Errorf("%s: got %s, category %s, retention %s", tc.name, tc.key, def.Category, def.Retention)
+		}
+		if strings.Join(def.Subjects, ",") != tc.subject || !def.SubjectRequired || def.Reason == domain.ReasonRequired || len(def.Sections) != 0 {
+			t.Errorf("%s: subjects %v required %v reason %v", tc.name, def.Subjects, def.SubjectRequired, def.Reason)
+		}
+	}
+}
+
 // TestActionsLiveInTheirModulesFile is the build check on the catalogue: every action is declared
 // by a define call in actions_<module>.go, with that module's name, so a reviewer who owns a module
 // sees every change to its actions in one file. Nothing else in the package may call define.

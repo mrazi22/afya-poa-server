@@ -25,6 +25,7 @@ func RLSPolicy() rls.Policy {
 //	{Table: "payments.outbox", Reason: "event queue: ids and times only, read by the relay across clinics"},
 var rlsExempt = []rls.Entry{
 	{Table: "tenancy.outbox", Reason: "event queue: ids, types and times only (clinic.created and the lifecycle events), read by the relay across clinics"},
+	{Table: "payments.outbox", Reason: "event queue: ids, types, amounts and times only (payment.confirmed, receipt.issued, refund.requested), read by the relay across clinics"},
 	{Table: "identity.outbox", Reason: "event queue: ids, types and times only (budget thresholds and authentication anomalies), read by the relay across clinics"},
 }
 
@@ -60,6 +61,7 @@ var rlsAppendOnly = []rls.Entry{
 	{Table: "tenancy.credit_note", Reason: "the only correction to an issued invoice: written once, numbered, never edited or removed"},
 	{Table: "tenancy.invoice_milestone", Reason: "which late-payment reminders were raised for an invoice, so each is raised once: written once"},
 	{Table: "tenancy.manual_check_history", Reason: "every record the operator made of a clinic's manual go-live item, and who and when: rows are added, never changed or removed"},
+	{Table: "payments.payment_event", Reason: "the money history of each payment (who, what, when, with what evidence): rows are added, never changed or removed; a mistake is corrected by a refund and a note"},
 	{Table: "audit.entry", Reason: "the audit trail: rows are added, never changed or removed (the retention job drops whole months)"},
 }
 
