@@ -3,6 +3,7 @@ package wiring
 import (
 	"github.com/mrazi22/afya-poa-server/internal/audit"
 	"github.com/mrazi22/afya-poa-server/internal/identity"
+	"github.com/mrazi22/afya-poa-server/internal/payments"
 	"github.com/mrazi22/afya-poa-server/internal/platform/db"
 	"github.com/mrazi22/afya-poa-server/internal/tenancy"
 )
@@ -20,5 +21,6 @@ func Migrations() []db.MigrationSource {
 		{Module: "tenancy", FS: tenancy.Migrations()},
 		{Module: "audit", FS: audit.Migrations()},
 		{Module: "identity", FS: identity.Migrations()},
+		{Module: "payments", FS: payments.Migrations()},
 	}
 }

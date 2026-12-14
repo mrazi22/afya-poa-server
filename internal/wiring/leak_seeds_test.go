@@ -46,6 +46,58 @@ var leakSeeds = map[string]testkit.LeakSeed{
 		return err
 	},
 
+	// Payments. Each seed makes its parents first: a payment, then what hangs on it.
+	"payments.payment": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		_, err := seedPayment(ctx, tx, clinic)
+		return err
+	},
+	"payments.attempt": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		_, err := seedAttempt(ctx, tx, clinic)
+		return err
+	},
+	"payments.provider_callback": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		a, err := seedAttempt(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO payments.provider_callback (id, clinic_id, provider, kind, body_enc, body_sha256, attempt_id)
+VALUES ($1, $2, 'daraja', 'stk', '\x00', $3, $4)`, ids.New(), clinic, seedHash(), a)
+		return err
+	},
+	"payments.refund": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		p, err := seedPayment(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO payments.refund (id, payment_id, clinic_id, amount_minor, reason, requested_by)
+VALUES ($1, $2, $3, 100, 'TECH_FAILURE', 'system')`, ids.New(), p, clinic)
+		return err
+	},
+	"payments.clinic_settings": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		_, err := tx.Exec(ctx, `INSERT INTO payments.clinic_settings (clinic_id, receipt_code, callback_token_hash) VALUES ($1, 'SEED', $2)`, clinic, seedHash())
+		return err
+	},
+	"payments.receipt_counter": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		_, err := tx.Exec(ctx, `INSERT INTO payments.receipt_counter (clinic_id, next_number) VALUES ($1, 2)`, clinic)
+		return err
+	},
+	"payments.receipt": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		p, err := seedPayment(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO payments.receipt (id, payment_id, clinic_id, number) VALUES ($1, $2, $3, 'AP-SEED-2026-000001')`, ids.New(), p, clinic)
+		return err
+	},
+	"payments.payment_event": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
+		p, err := seedPayment(ctx, tx, clinic)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO payments.payment_event (clinic_id, payment_id, type, actor) VALUES ($1, $2, 'created', 'system')`, clinic, p)
+		return err
+	},
+
 	"tenancy.export_bundle": func(ctx context.Context, tx pgx.Tx, clinic ids.ID) error {
 		_, err := seedBundle(ctx, tx, clinic)
 		return err
@@ -305,4 +357,24 @@ func seedHash() []byte {
 	h := make([]byte, 32)
 	_, _ = rand.Read(h)
 	return h
+}
+
+// seedPayment inserts an open payment of the clinic with a fee of 1000 shillings.
+func seedPayment(ctx context.Context, tx pgx.Tx, clinic ids.ID) (ids.ID, error) {
+	id := ids.New()
+	_, err := tx.Exec(ctx, `INSERT INTO payments.payment (id, clinic_id, consult_id, reference, amount_due_minor)
+VALUES ($1, $2, $3, 'AP234567', 100000)`, id, clinic, ids.New())
+	return id, err
+}
+
+// seedAttempt inserts a typed code in review on a new payment.
+func seedAttempt(ctx context.Context, tx pgx.Tx, clinic ids.ID) (ids.ID, error) {
+	p, err := seedPayment(ctx, tx, clinic)
+	if err != nil {
+		return ids.ID{}, err
+	}
+	id := ids.New()
+	_, err = tx.Exec(ctx, `INSERT INTO payments.attempt (id, payment_id, clinic_id, method, status, amount_minor)
+VALUES ($1, $2, $3, 'MPESA_PAYBILL_MANUAL', 'IN_REVIEW', 100000)`, id, p, clinic)
+	return id, err
 }
